@@ -22,7 +22,8 @@ import java.net.URL
 
 enum class DownloadFormat {
     MPEG4,
-    MP3
+    MP3,
+    IMAGE
 }
 
 data class DownloadResult(
@@ -37,10 +38,13 @@ object TikTokDownloader {
     private const val PREFS_NAME = "mechi_prefs"
     private const val KEY_LAST_UPDATE_MS = "last_ytdlp_update_ms"
     private const val UPDATE_INTERVAL_MS = 24L * 60L * 60L * 1000L
+    private const val USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
     @Volatile
     private var initialized = false
     private val initLock = Any()
+    private val engineLock = Any()
 
     fun ensureInitialized(context: Context) {
         if (initialized) return
@@ -69,12 +73,14 @@ object TikTokDownloader {
 
     fun updateEngine(context: Context): YoutubeDL.UpdateStatus {
         ensureInitialized(context)
-        val status = YoutubeDL.getInstance().updateYoutubeDL(
-            context.applicationContext,
-            YoutubeDL.UpdateChannel.STABLE
-        ) ?: YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE
-        markUpdated(context)
-        return status
+        return synchronized(engineLock) {
+            val status = YoutubeDL.getInstance().updateYoutubeDL(
+                context.applicationContext,
+                YoutubeDL.UpdateChannel.STABLE
+            ) ?: YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE
+            markUpdated(context)
+            status
+        }
     }
 
     fun download(
@@ -142,6 +148,14 @@ object TikTokDownloader {
                     onProgress(100, "İndirme tamamlandı")
                     saved
                 }
+
+                DownloadFormat.IMAGE -> {
+                    val (imgFile, mimeType) = downloadFreeImage(url, tmpDir, onProgress)
+                    onProgress(95, "Resimlere kaydediliyor...")
+                    val saved = saveToPictures(appContext, imgFile, mimeType)
+                    onProgress(100, "İndirme tamamlandı")
+                    saved
+                }
             }
         } finally {
             tmpDir.deleteRecursively()
@@ -151,6 +165,114 @@ object TikTokDownloader {
     private fun shouldRetryAfterUpdate(msg: String): Boolean {
         return msg.contains("Unable to extract webpage video data", ignoreCase = true) ||
             msg.contains("older than 90 days", ignoreCase = true)
+    }
+
+    private fun downloadFreeImage(
+        pageOrImageUrl: String,
+        tmpDir: File,
+        onProgress: (Int, String) -> Unit
+    ): Pair<File, String> {
+        val directExtRegex = Regex("""\.(jpe?g|png|webp)(\?.*)?$""", RegexOption.IGNORE_CASE)
+        val imageUrl = if (directExtRegex.containsMatchIn(pageOrImageUrl)) {
+            pageOrImageUrl
+        } else {
+            onProgress(20, "Yüksek çözünürlüklü görsel aranıyor...")
+            val html = fetchText(pageOrImageUrl)
+            resolveHighResImageUrl(pageOrImageUrl, html)
+                ?: error("Bu sayfadan yüksek çözünürlüklü görsel adresi alınamadı.")
+        }
+
+        onProgress(55, "Görsel indiriliyor...")
+        val rawFile = File(tmpDir, "image_dl")
+        val contentType = downloadUrlToFile(imageUrl, rawFile, referer = pageOrImageUrl)
+        val (ext, mime) = detectImageType(imageUrl, contentType)
+        val finalFile = File(tmpDir, "mechi_${System.currentTimeMillis()}.$ext")
+        rawFile.renameTo(finalFile)
+        return finalFile to mime
+    }
+
+    private fun resolveHighResImageUrl(pageUrl: String, html: String): String? {
+        val lower = pageUrl.lowercase()
+
+        if (lower.contains("pexels.com")) {
+            val pexelsMatch = Regex("""https://images\.pexels\.com/photos/\d+/pexels-photo-\d+\.(?:jpeg|jpg|png)""").find(html)
+            if (pexelsMatch != null) return pexelsMatch.value
+        }
+
+        if (lower.contains("unsplash.com")) {
+            val unsplashMatch = Regex("""https://images\.unsplash\.com/photo-[^"'\s?]+""").find(html)
+            if (unsplashMatch != null) return "${unsplashMatch.value}?q=100"
+        }
+
+        if (lower.contains("pixabay.com")) {
+            val ldMatch = Regex(""""contentUrl"\s*:\s*"(https://cdn\.pixabay\.com/photo/[^"]+)"""").find(html)
+            if (ldMatch != null) return ldMatch.groupValues[1].replace("\\/", "/")
+
+            val hdMatch = Regex("""https://cdn\.pixabay\.com/photo/[^"'\s]+(?:_1920|_1280)\.(?:jpg|jpeg|png|webp)""").find(html)
+            if (hdMatch != null) return hdMatch.value
+        }
+
+        val ogMatch = Regex(
+            """<meta[^>]+(?:property|name)=["'](?:og:image|twitter:image)["'][^>]+content=["']([^"']+)["']""",
+            RegexOption.IGNORE_CASE
+        ).find(html) ?: Regex(
+            """<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["'](?:og:image|twitter:image)["']""",
+            RegexOption.IGNORE_CASE
+        ).find(html)
+
+        val ogUrl = ogMatch?.groupValues?.get(1)?.replace("&amp;", "&")
+        if (!ogUrl.isNullOrBlank() && lower.contains("pixabay.com")) {
+            return ogUrl.replace("_640.", "_1280.")
+        }
+        return ogUrl
+    }
+
+    private fun fetchText(url: String): String {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15000
+            readTimeout = 20000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", USER_AGENT)
+            setRequestProperty("Accept-Language", "en-US,en;q=0.9,tr;q=0.8")
+        }
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            error("Sayfa açılamadı (HTTP $code).")
+        }
+        return conn.inputStream.bufferedReader().use { it.readText() }
+    }
+
+    private fun downloadUrlToFile(url: String, target: File, referer: String): String? {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15000
+            readTimeout = 30000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", USER_AGENT)
+            setRequestProperty("Referer", referer)
+        }
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            error("Görsel indirilemedi (HTTP $code).")
+        }
+        conn.inputStream.use { input ->
+            FileOutputStream(target).use { output ->
+                input.copyTo(output)
+            }
+        }
+        if (!target.exists() || target.length() == 0L) {
+            error("İndirilen görsel boş.")
+        }
+        return conn.contentType
+    }
+
+    private fun detectImageType(url: String, contentType: String?): Pair<String, String> {
+        val ct = contentType?.lowercase().orEmpty()
+        val u = url.lowercase()
+        return when {
+            ct.contains("png") || u.contains(".png") -> "png" to "image/png"
+            ct.contains("webp") || u.contains(".webp") -> "webp" to "image/webp"
+            else -> "jpg" to "image/jpeg"
+        }
     }
 
     private fun downloadStandardVideo(
@@ -167,10 +289,12 @@ object TikTokDownloader {
             addOption("-o", File(tmpDir, "%(title).50s_%(id)s.%(ext)s").absolutePath)
         }
 
-        YoutubeDL.getInstance().execute(request, null) { progress, _, _ ->
-            val pct = progress.toInt().coerceIn(0, 92)
-            val label = if (pct > 0) "Video indiriliyor... %$pct" else "Video hazırlanıyor..."
-            onProgress(pct, label)
+        synchronized(engineLock) {
+            YoutubeDL.getInstance().execute(request, null) { progress, _, _ ->
+                val pct = progress.toInt().coerceIn(0, 92)
+                val label = if (pct > 0) "Video indiriliyor... %$pct" else "Video hazırlanıyor..."
+                onProgress(pct, label)
+            }
         }
 
         return findLargestMediaFile(tmpDir)
@@ -192,10 +316,12 @@ object TikTokDownloader {
             addOption("-o", File(tmpDir, "%(title).50s_%(id)s.%(ext)s").absolutePath)
         }
 
-        YoutubeDL.getInstance().execute(request, null) { progress, _, _ ->
-            val pct = progress.toInt().coerceIn(0, 92)
-            val label = if (pct > 0) "Ses (MP3) indiriliyor... %$pct" else "Ses hazırlanıyor..."
-            onProgress(pct, label)
+        synchronized(engineLock) {
+            YoutubeDL.getInstance().execute(request, null) { progress, _, _ ->
+                val pct = progress.toInt().coerceIn(0, 92)
+                val label = if (pct > 0) "Ses (MP3) indiriliyor... %$pct" else "Ses hazırlanıyor..."
+                onProgress(pct, label)
+            }
         }
 
         val mp3File = tmpDir.listFiles()
@@ -219,9 +345,11 @@ object TikTokDownloader {
             addOption("-o", File(tmpDir, "audio.%(ext)s").absolutePath)
         }
 
-        YoutubeDL.getInstance().execute(audioRequest, null) { progress, _, _ ->
-            val pct = (15 + (progress * 0.35f)).toInt().coerceIn(15, 50)
-            onProgress(pct, "Ses indiriliyor... %$pct")
+        synchronized(engineLock) {
+            YoutubeDL.getInstance().execute(audioRequest, null) { progress, _, _ ->
+                val pct = (15 + (progress * 0.35f)).toInt().coerceIn(15, 50)
+                onProgress(pct, "Ses indiriliyor... %$pct")
+            }
         }
 
         val audioFile = tmpDir.listFiles()?.firstOrNull { it.name.startsWith("audio.") && it.length() > 0 }
@@ -233,7 +361,9 @@ object TikTokDownloader {
             addOption("--simulate")
             addOption("--dump-pages")
         }
-        val dumpResponse = YoutubeDL.getInstance().execute(dumpRequest, null, null)
+        val dumpResponse = synchronized(engineLock) {
+            YoutubeDL.getInstance().execute(dumpRequest, null, null)
+        }
         val imageUrls = extractImageUrlsFromDump(dumpResponse.out + "\n" + dumpResponse.err)
         if (imageUrls.isEmpty()) {
             error("Photo Mode görsel bağlantısı bulunamadı.")
@@ -346,10 +476,7 @@ object TikTokDownloader {
                 val conn = (URL(u).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 15000
                     readTimeout = 20000
-                    setRequestProperty(
-                        "User-Agent",
-                        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-                    )
+                    setRequestProperty("User-Agent", USER_AGENT)
                     setRequestProperty("Referer", "https://www.tiktok.com/")
                 }
                 conn.inputStream.use { input ->
@@ -380,7 +507,7 @@ object TikTokDownloader {
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.DISPLAY_NAME, finalName)
                 put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/MeChiTikTok")
+                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/MeChiSave")
                 put(MediaStore.Video.Media.IS_PENDING, 1)
             }
             val resolver = context.contentResolver
@@ -401,7 +528,7 @@ object TikTokDownloader {
         } else {
             @Suppress("DEPRECATION")
             val moviesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
-            val targetDir = File(moviesDir, "MeChiTikTok").apply { mkdirs() }
+            val targetDir = File(moviesDir, "MeChiSave").apply { mkdirs() }
             val destFile = File(targetDir, finalName)
             sourceFile.copyTo(destFile, overwrite = true)
 
@@ -429,7 +556,7 @@ object TikTokDownloader {
             val values = ContentValues().apply {
                 put(MediaStore.Audio.Media.DISPLAY_NAME, finalName)
                 put(MediaStore.Audio.Media.MIME_TYPE, "audio/mpeg")
-                put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/MeChiTikTok")
+                put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/MeChiSave")
                 put(MediaStore.Audio.Media.IS_PENDING, 1)
             }
             val resolver = context.contentResolver
@@ -450,7 +577,7 @@ object TikTokDownloader {
         } else {
             @Suppress("DEPRECATION")
             val musicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
-            val targetDir = File(musicDir, "MeChiTikTok").apply { mkdirs() }
+            val targetDir = File(musicDir, "MeChiSave").apply { mkdirs() }
             val destFile = File(targetDir, finalName)
             sourceFile.copyTo(destFile, overwrite = true)
 
@@ -465,6 +592,54 @@ object TikTokDownloader {
                 fileName = finalName,
                 sizeBytes = sizeBytes,
                 mimeType = "audio/mpeg"
+            )
+        }
+    }
+
+    private fun saveToPictures(context: Context, sourceFile: File, mimeType: String): DownloadResult {
+        val finalName = sourceFile.name.ifBlank { "image_${System.currentTimeMillis()}.jpg" }
+        val sizeBytes = sourceFile.length()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, finalName)
+                put(MediaStore.Images.Media.MIME_TYPE, mimeType)
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/MeChiSave")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: error("Görsel kaydı oluşturulamadı.")
+
+            resolver.openOutputStream(uri)?.use { out ->
+                FileInputStream(sourceFile).use { input ->
+                    input.copyTo(out)
+                }
+            } ?: error("Görsel dosyası yazılamadı.")
+
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+
+            return DownloadResult(uri = uri, fileName = finalName, sizeBytes = sizeBytes, mimeType = mimeType)
+        } else {
+            @Suppress("DEPRECATION")
+            val picsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
+            val targetDir = File(picsDir, "MeChiSave").apply { mkdirs() }
+            val destFile = File(targetDir, finalName)
+            sourceFile.copyTo(destFile, overwrite = true)
+
+            MediaScannerConnection.scanFile(
+                context,
+                arrayOf(destFile.absolutePath),
+                arrayOf(mimeType),
+                null
+            )
+            return DownloadResult(
+                uri = Uri.fromFile(destFile),
+                fileName = finalName,
+                sizeBytes = sizeBytes,
+                mimeType = mimeType
             )
         }
     }

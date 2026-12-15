@@ -1,41 +1,52 @@
 package com.mechi.tiktokdownload
 
-enum class MediaPlatform(val displayName: String) {
-    TIKTOK("TikTok"),
-    YOUTUBE("YouTube"),
-    INSTAGRAM("Instagram")
+import java.net.URI
+
+enum class MediaKind {
+    VIDEO_OR_AUDIO,
+    FREE_IMAGE
 }
 
 data class ParsedMediaUrl(
     val url: String,
-    val platform: MediaPlatform
+    val platformName: String,
+    val kind: MediaKind
 )
 
 object TikTokUrlParser {
-    private val TIKTOK_REGEX = Regex(
-        pattern = """https?://([a-z0-9-]+\.)?tiktok\.com/[^\s]+""",
+    private val URL_REGEX = Regex(
+        pattern = """https?://[^\s]+""",
         option = RegexOption.IGNORE_CASE
     )
-    private val YOUTUBE_REGEX = Regex(
-        pattern = """https?://([a-z0-9-]+\.)?(youtube\.com|youtu\.be)/[^\s]+""",
-        option = RegexOption.IGNORE_CASE
-    )
-    private val INSTAGRAM_REGEX = Regex(
-        pattern = """https?://([a-z0-9-]+\.)?instagram\.com/[^\s]+""",
-        option = RegexOption.IGNORE_CASE
-    )
+    private val DIRECT_IMAGE_EXT_REGEX = Regex("""\.(jpe?g|png|webp)$""", RegexOption.IGNORE_CASE)
 
     fun extractMediaUrl(input: String): ParsedMediaUrl? {
-        val candidates = listOf(
-            MediaPlatform.TIKTOK to TIKTOK_REGEX,
-            MediaPlatform.YOUTUBE to YOUTUBE_REGEX,
-            MediaPlatform.INSTAGRAM to INSTAGRAM_REGEX
-        )
-        for ((platform, regex) in candidates) {
-            val match = regex.find(input) ?: continue
-            val clean = match.value.trimEnd('.', ',', ';', ')', ']', '>', '"', '\'')
-            return ParsedMediaUrl(url = clean, platform = platform)
+        val match = URL_REGEX.find(input) ?: return null
+        val clean = match.value.trimEnd('.', ',', ';', ')', ']', '>', '"', '\'')
+        val uri = runCatching { URI(clean) }.getOrNull()
+        val host = uri?.host?.lowercase()?.removePrefix("www.")?.removePrefix("m.") ?: ""
+        val path = uri?.path?.lowercase().orEmpty()
+
+        val (platformName, kind) = when {
+            host.endsWith("pixabay.com") && !path.contains("/videos/") -> "Pixabay" to MediaKind.FREE_IMAGE
+            host.endsWith("unsplash.com") -> "Unsplash" to MediaKind.FREE_IMAGE
+            host.endsWith("pexels.com") && !path.contains("/video/") -> "Pexels" to MediaKind.FREE_IMAGE
+            DIRECT_IMAGE_EXT_REGEX.containsMatchIn(path) -> "Görsel" to MediaKind.FREE_IMAGE
+            host.endsWith("tiktok.com") -> "TikTok" to MediaKind.VIDEO_OR_AUDIO
+            host.endsWith("youtube.com") || host == "youtu.be" -> "YouTube" to MediaKind.VIDEO_OR_AUDIO
+            host.endsWith("instagram.com") -> "Instagram" to MediaKind.VIDEO_OR_AUDIO
+            host == "x.com" || host.endsWith(".x.com") || host.endsWith("twitter.com") -> "X (Twitter)" to MediaKind.VIDEO_OR_AUDIO
+            host.endsWith("facebook.com") || host == "fb.watch" -> "Facebook" to MediaKind.VIDEO_OR_AUDIO
+            host.endsWith("reddit.com") || host == "redd.it" -> "Reddit" to MediaKind.VIDEO_OR_AUDIO
+            host.endsWith("pinterest.com") || host == "pin.it" -> "Pinterest" to MediaKind.VIDEO_OR_AUDIO
+            host.endsWith("vimeo.com") -> "Vimeo" to MediaKind.VIDEO_OR_AUDIO
+            host.endsWith("dailymotion.com") || host == "dai.ly" -> "Dailymotion" to MediaKind.VIDEO_OR_AUDIO
+            host.endsWith("twitch.tv") -> "Twitch" to MediaKind.VIDEO_OR_AUDIO
+            host.endsWith("soundcloud.com") -> "SoundCloud" to MediaKind.VIDEO_OR_AUDIO
+            host.endsWith("threads.net") || host.endsWith("threads.com") -> "Threads" to MediaKind.VIDEO_OR_AUDIO
+            else -> "Video / Medya" to MediaKind.VIDEO_OR_AUDIO
         }
-        return null
+
+        return ParsedMediaUrl(url = clean, platformName = platformName, kind = kind)
     }
 }

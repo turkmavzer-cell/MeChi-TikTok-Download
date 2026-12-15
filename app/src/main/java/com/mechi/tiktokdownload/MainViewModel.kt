@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.yausername.youtubedl_android.YoutubeDL
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,36 +40,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var lastPromptedUrl: String? = null
 
-    init {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val app = getApplication<Application>()
-                TikTokDownloader.ensureInitialized(app)
-                if (TikTokDownloader.shouldAutoUpdate(app)) {
-                    _uiState.update {
-                        it.copy(
-                            isUpdatingEngine = true,
-                            statusText = "Motor güncelleniyor..."
-                        )
-                    }
-                    runCatching { TikTokDownloader.updateEngine(app) }
-                }
+    private val initJob: Job = viewModelScope.launch(Dispatchers.IO) {
+        try {
+            val app = getApplication<Application>()
+            TikTokDownloader.ensureInitialized(app)
+            if (TikTokDownloader.shouldAutoUpdate(app)) {
                 _uiState.update {
                     it.copy(
-                        isEngineReady = true,
-                        isUpdatingEngine = false,
-                        statusText = "Hazır. TikTok, YouTube veya Instagram linki yapıştırın."
+                        isUpdatingEngine = true,
+                        statusText = "Motor güncelleniyor..."
                     )
                 }
-            } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
-                        isEngineReady = false,
-                        isUpdatingEngine = false,
-                        statusText = "Motor başlatılamadı",
-                        errorMessage = e.localizedMessage ?: "Bilinmeyen başlatma hatası"
-                    )
-                }
+                runCatching { TikTokDownloader.updateEngine(app) }
+            }
+            _uiState.update {
+                it.copy(
+                    isEngineReady = true,
+                    isUpdatingEngine = false,
+                    statusText = "Hazır. Video veya ücretsiz görsel linki yapıştırın."
+                )
+            }
+        } catch (e: Exception) {
+            _uiState.update {
+                it.copy(
+                    isEngineReady = false,
+                    isUpdatingEngine = false,
+                    statusText = "Motor başlatılamadı",
+                    errorMessage = e.localizedMessage ?: "Bilinmeyen başlatma hatası"
+                )
             }
         }
     }
@@ -97,7 +96,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 inputText = newText,
                 detectedUrl = detected,
                 showFormatDialog = if (shouldPrompt) true else it.showFormatDialog,
-                statusText = if (shouldPrompt) "${detected.platform.displayName} bağlantısı algılandı. Format seçin." else it.statusText,
+                statusText = if (shouldPrompt) "${detected.platformName} bağlantısı algılandı." else it.statusText,
                 errorMessage = null
             )
         }
@@ -112,7 +111,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     inputText = detected.url,
                     detectedUrl = detected,
                     showFormatDialog = !_uiState.value.isDownloading,
-                    statusText = "${detected.platform.displayName} bağlantısı algılandı. Format seçin.",
+                    statusText = "${detected.platformName} bağlantısı algılandı.",
                     errorMessage = null
                 )
             }
@@ -122,7 +121,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     inputText = sharedText,
                     detectedUrl = null,
                     showFormatDialog = false,
-                    errorMessage = "Paylaşılan metinde geçerli bir TikTok, YouTube veya Instagram linki bulunamadı."
+                    errorMessage = "Paylaşılan metinde geçerli bir bağlantı bulunamadı."
                 )
             }
         }
@@ -139,7 +138,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(
                     showFormatDialog = false,
-                    errorMessage = "Lütfen geçerli bir TikTok, YouTube veya Instagram bağlantısı yapıştırın."
+                    errorMessage = "Lütfen geçerli bir video veya görsel bağlantısı yapıştırın."
                 )
             }
             return
@@ -156,9 +155,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     isDownloading = true,
                     progress = 0.05f,
-                    statusText = "Başlatılıyor...",
+                    statusText = if (initJob.isActive) "Motor hazırlanıyor..." else "Başlatılıyor...",
                     errorMessage = null
                 )
+            }
+            if (initJob.isActive) {
+                initJob.join()
             }
             try {
                 val result = TikTokDownloader.download(getApplication(), url, format) { pct, msg ->
@@ -175,7 +177,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     sizeBytes = result.sizeBytes,
                     mimeType = result.mimeType
                 )
-                val folder = if (format == DownloadFormat.MPEG4) "Movies/MeChiTikTok" else "Music/MeChiTikTok"
+                val folder = when (format) {
+                    DownloadFormat.MPEG4 -> "Movies/MeChiSave"
+                    DownloadFormat.MP3 -> "Music/MeChiSave"
+                    DownloadFormat.IMAGE -> "Pictures/MeChiSave"
+                }
                 _uiState.update {
                     it.copy(
                         isEngineReady = true,
@@ -201,6 +207,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateEngine() {
         if (_uiState.value.isDownloading || _uiState.value.isUpdatingEngine) return
         viewModelScope.launch(Dispatchers.IO) {
+            if (initJob.isActive) {
+                initJob.join()
+            }
             _uiState.update {
                 it.copy(
                     isUpdatingEngine = true,

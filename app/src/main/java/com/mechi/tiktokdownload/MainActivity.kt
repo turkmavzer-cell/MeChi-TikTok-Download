@@ -5,18 +5,29 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaPlayer
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.widget.VideoView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,6 +41,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.VideoFile
@@ -54,16 +66,29 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.delay
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -102,21 +127,35 @@ class MainActivity : ComponentActivity() {
             )
             MaterialTheme(colorScheme = colors) {
                 val state by viewModel.uiState.collectAsState()
-                MeChiScreen(
-                    state = state,
-                    onTextChanged = viewModel::onTextChanged,
-                    onPasteClick = {
-                        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        val clipText = clipboard.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
-                        if (clipText.isNotBlank()) {
-                            viewModel.onTextChanged(clipText)
-                        }
-                    },
-                    onClearClick = { viewModel.onTextChanged("") },
-                    onSelectFormat = viewModel::downloadSelectedFormat,
-                    onDismissFormatDialog = viewModel::dismissFormatDialog,
-                    onUpdateEngineClick = viewModel::updateEngine
-                )
+                var showSplash by remember { mutableStateOf(true) }
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                    MeChiScreen(
+                        state = state,
+                        onTextChanged = viewModel::onTextChanged,
+                        onPasteClick = {
+                            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            val clipText = clipboard.primaryClip?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString().orEmpty()
+                            if (clipText.isNotBlank()) {
+                                viewModel.onTextChanged(clipText)
+                            }
+                        },
+                        onClearClick = { viewModel.onTextChanged("") },
+                        onSelectFormat = viewModel::downloadSelectedFormat,
+                        onDismissFormatDialog = viewModel::dismissFormatDialog,
+                        onUpdateEngineClick = viewModel::updateEngine
+                    )
+
+                    AnimatedVisibility(
+                        visible = showSplash,
+                        exit = fadeOut(animationSpec = tween(450))
+                    ) {
+                        SplashOverlay(
+                            isEngineUpdating = state.isUpdatingEngine,
+                            onFinished = { showSplash = false }
+                        )
+                    }
+                }
             }
         }
     }
@@ -137,6 +176,130 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@Composable
+private fun SplashOverlay(
+    isEngineUpdating: Boolean,
+    onFinished: () -> Unit
+) {
+    val context = LocalContext.current
+    var videoCompleted by remember { mutableStateOf(false) }
+    var canSkip by remember { mutableStateOf(false) }
+    val titleAlpha = remember { Animatable(0f) }
+    val titleOffsetY = remember { Animatable(24f) }
+
+    LaunchedEffect(Unit) {
+        delay(500)
+        titleAlpha.animateTo(1f, animationSpec = tween(700, easing = FastOutSlowInEasing))
+    }
+    LaunchedEffect(Unit) {
+        delay(500)
+        titleOffsetY.animateTo(0f, animationSpec = tween(700, easing = FastOutSlowInEasing))
+    }
+    LaunchedEffect(Unit) {
+        delay(1500)
+        canSkip = true
+    }
+    LaunchedEffect(videoCompleted, isEngineUpdating) {
+        if (videoCompleted && !isEngineUpdating) {
+            delay(200)
+            onFinished()
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0B0D12))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) {
+                if (canSkip && !isEngineUpdating) {
+                    onFinished()
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = 24.dp)
+        ) {
+            AndroidView(
+                factory = { ctx ->
+                    VideoView(ctx).apply {
+                        val videoUri = Uri.parse("android.resource://${ctx.packageName}/${R.raw.splash_cats}")
+                        setVideoURI(videoUri)
+                        setOnPreparedListener { mp ->
+                            mp.setVolume(0f, 0f)
+                            mp.isLooping = false
+                            mp.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT)
+                            start()
+                        }
+                        setOnCompletionListener {
+                            videoCompleted = true
+                        }
+                        setOnErrorListener { _, _, _ ->
+                            videoCompleted = true
+                            true
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(720f / 510f)
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            val brandText = buildAnnotatedString {
+                withStyle(
+                    SpanStyle(
+                        color = Color(0xFFF3F5F8),
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 34.sp,
+                        letterSpacing = 0.8.sp
+                    )
+                ) {
+                    append("MeChi ")
+                }
+                withStyle(
+                    SpanStyle(
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                Color(0xFF25F4EE),
+                                Color(0xFF8C7BFF),
+                                Color(0xFFFE2C55)
+                            )
+                        ),
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 34.sp,
+                        letterSpacing = 0.8.sp
+                    )
+                ) {
+                    append("Save")
+                }
+            }
+
+            Text(
+                text = brandText,
+                modifier = Modifier
+                    .alpha(titleAlpha.value)
+                    .graphicsLayer { translationY = titleOffsetY.value }
+            )
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Text(
+                text = if (isEngineUpdating) "Motor hazırlanıyor..." else "Video · Ses · Görsel İndirici",
+                color = Color(0xFF9EA7B8),
+                fontSize = 13.sp,
+                modifier = Modifier.alpha(titleAlpha.value)
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MeChiScreen(
@@ -149,46 +312,82 @@ private fun MeChiScreen(
     onUpdateEngineClick: () -> Unit
 ) {
     val context = LocalContext.current
+    val detected = state.detectedUrl
 
-    if (state.showFormatDialog && state.detectedUrl != null && !state.isDownloading) {
-        AlertDialog(
-            onDismissRequest = onDismissFormatDialog,
-            containerColor = MaterialTheme.colorScheme.surface,
-            title = {
-                Text(
-                    text = "Nasıl indirilsin?",
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Text(
-                    text = "${state.detectedUrl.platform.displayName} bağlantısı için format seçin: MPEG4 (Video) veya MP3 (Ses).",
-                    color = Color(0xFFB8C0D0)
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = { onSelectFormat(DownloadFormat.MPEG4) },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
+    if (state.showFormatDialog && detected != null && !state.isDownloading) {
+        if (detected.kind == MediaKind.FREE_IMAGE) {
+            AlertDialog(
+                onDismissRequest = onDismissFormatDialog,
+                containerColor = MaterialTheme.colorScheme.surface,
+                title = {
+                    Text(
+                        text = "Görsel indirilsin mi?",
+                        fontWeight = FontWeight.Bold
                     )
-                ) {
-                    Text("MPEG4", fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                Button(
-                    onClick = { onSelectFormat(DownloadFormat.MP3) },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.secondary,
-                        contentColor = Color.White
+                },
+                text = {
+                    Text(
+                        text = "${detected.platformName} görseli en yüksek kalitede Resimler/MeChiSave klasörüne indirilecek.",
+                        color = Color(0xFFB8C0D0)
                     )
-                ) {
-                    Text("MP3", fontWeight = FontWeight.Bold)
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { onSelectFormat(DownloadFormat.IMAGE) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        )
+                    ) {
+                        Text("Görseli İndir (HD)", fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = onDismissFormatDialog) {
+                        Text("Vazgeç")
+                    }
                 }
-            }
-        )
+            )
+        } else {
+            AlertDialog(
+                onDismissRequest = onDismissFormatDialog,
+                containerColor = MaterialTheme.colorScheme.surface,
+                title = {
+                    Text(
+                        text = "Nasıl indirilsin?",
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Text(
+                        text = "${detected.platformName} bağlantısı için format seçin: MPEG4 (Video) veya MP3 (Ses).",
+                        color = Color(0xFFB8C0D0)
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { onSelectFormat(DownloadFormat.MPEG4) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        )
+                    ) {
+                        Text("MPEG4", fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    Button(
+                        onClick = { onSelectFormat(DownloadFormat.MP3) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.secondary,
+                            contentColor = Color.White
+                        )
+                    ) {
+                        Text("MP3", fontWeight = FontWeight.Bold)
+                    }
+                }
+            )
+        }
     }
 
     Scaffold(
@@ -246,7 +445,7 @@ private fun MeChiScreen(
                         value = state.inputText,
                         onValueChange = onTextChanged,
                         modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("TikTok, YouTube veya Instagram linkini yapıştır...") },
+                        placeholder = { Text("Video veya ücretsiz görsel linkini yapıştır...") },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
                         colors = OutlinedTextFieldDefaults.colors(
@@ -281,40 +480,56 @@ private fun MeChiScreen(
                         Text("Yapıştır", fontWeight = FontWeight.SemiBold)
                     }
 
-                    if (state.detectedUrl != null && !state.isDownloading) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
+                    if (detected != null && !state.isDownloading) {
+                        if (detected.kind == MediaKind.FREE_IMAGE) {
                             OutlinedButton(
-                                onClick = { onSelectFormat(DownloadFormat.MPEG4) },
-                                modifier = Modifier.weight(1f),
+                                onClick = { onSelectFormat(DownloadFormat.IMAGE) },
+                                modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.VideoFile,
+                                    imageVector = Icons.Rounded.Image,
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(Modifier.width(6.dp))
-                                Text("MPEG4", fontWeight = FontWeight.SemiBold)
+                                Text("Görseli İndir (HD)", fontWeight = FontWeight.SemiBold)
                             }
-                            Button(
-                                onClick = { onSelectFormat(DownloadFormat.MP3) },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.secondary,
-                                    contentColor = Color.White
-                                )
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AudioFile,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("MP3", fontWeight = FontWeight.SemiBold)
+                                OutlinedButton(
+                                    onClick = { onSelectFormat(DownloadFormat.MPEG4) },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.VideoFile,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("MPEG4", fontWeight = FontWeight.SemiBold)
+                                }
+                                Button(
+                                    onClick = { onSelectFormat(DownloadFormat.MP3) },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.secondary,
+                                        contentColor = Color.White
+                                    )
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AudioFile,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("MP3", fontWeight = FontWeight.SemiBold)
+                                }
                             }
                         }
                     }
@@ -389,7 +604,11 @@ private fun MeChiScreen(
                                         fontWeight = FontWeight.Medium
                                     )
                                     val mb = item.sizeBytes / (1024.0 * 1024.0)
-                                    val tag = if (item.mimeType.startsWith("audio/")) "MP3" else "MP4"
+                                    val tag = when {
+                                        item.mimeType.startsWith("audio/") -> "MP3"
+                                        item.mimeType.startsWith("image/") -> "IMG"
+                                        else -> "MP4"
+                                    }
                                     Text(
                                         text = String.format(Locale.US, "%s • %.2f MB", tag, mb),
                                         style = MaterialTheme.typography.bodySmall,
@@ -402,7 +621,11 @@ private fun MeChiScreen(
                                             setDataAndType(item.uri, item.mimeType)
                                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                         }
-                                        val title = if (item.mimeType.startsWith("audio/")) "Sesi Aç" else "Videoyu Aç"
+                                        val title = when {
+                                            item.mimeType.startsWith("audio/") -> "Sesi Aç"
+                                            item.mimeType.startsWith("image/") -> "Görseli Aç"
+                                            else -> "Videoyu Aç"
+                                        }
                                         context.startActivity(Intent.createChooser(viewIntent, title))
                                     }
                                 ) {
