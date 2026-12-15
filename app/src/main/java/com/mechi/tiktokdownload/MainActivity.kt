@@ -137,7 +137,7 @@ class MainActivity : ComponentActivity() {
                             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             val clipText = clipboard.primaryClip?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString().orEmpty()
                             if (clipText.isNotBlank()) {
-                                viewModel.onTextChanged(clipText)
+                                viewModel.onPasteText(clipText)
                             }
                         },
                         onClearClick = { viewModel.onTextChanged("") },

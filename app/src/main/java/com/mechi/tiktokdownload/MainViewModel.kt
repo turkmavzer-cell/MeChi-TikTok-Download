@@ -102,6 +102,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun onPasteText(clipText: String) {
+        val detected = TikTokUrlParser.extractMediaUrl(clipText)
+        if (detected == null) {
+            lastPromptedUrl = null
+            _uiState.update {
+                it.copy(
+                    inputText = clipText,
+                    detectedUrl = null,
+                    showFormatDialog = false,
+                    errorMessage = "Panoda geçerli bir bağlantı bulunamadı."
+                )
+            }
+            return
+        }
+        lastPromptedUrl = detected.url
+        _uiState.update {
+            it.copy(
+                inputText = detected.url,
+                detectedUrl = detected,
+                showFormatDialog = !_uiState.value.isDownloading,
+                statusText = "${detected.platformName} bağlantısı algılandı.",
+                errorMessage = null
+            )
+        }
+    }
+
     fun onSharedText(sharedText: String) {
         val detected = TikTokUrlParser.extractMediaUrl(sharedText)
         if (detected != null) {
@@ -182,8 +208,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     DownloadFormat.MP3 -> "Music/MeChiSave"
                     DownloadFormat.IMAGE -> "Pictures/MeChiSave"
                 }
+                lastPromptedUrl = null
                 _uiState.update {
                     it.copy(
+                        inputText = "",
+                        detectedUrl = null,
                         isEngineReady = true,
                         isDownloading = false,
                         progress = 1f,

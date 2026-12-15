@@ -106,6 +106,9 @@ object TikTokDownloader {
                         if (photoUrl != null && (msg.contains("Unsupported URL", ignoreCase = true) || photoUrl.contains("/photo/"))) {
                             onProgress(15, "Photo Mode algılandı, görsel ve ses indiriliyor...")
                             downloadPhotoModeAsMp4(appContext, photoUrl, tmpDir, onProgress)
+                        } else if (isXTwitterUrl(url)) {
+                            onProgress(20, "X alternatif yoldan indiriliyor...")
+                            downloadXViaSyndication(appContext, url, tmpDir, wantMp3 = false, onProgress = onProgress)
                         } else if (shouldRetryAfterUpdate(msg)) {
                             onProgress(10, "Motor güncelleniyor ve tekrar deneniyor...")
                             updateEngine(appContext)
@@ -132,6 +135,9 @@ object TikTokDownloader {
                         if (photoUrl != null && msg.contains("Unsupported URL", ignoreCase = true)) {
                             tmpDir.listFiles()?.forEach { it.deleteRecursively() }
                             downloadAudioMp3(photoUrl.replace("/photo/", "/video/"), tmpDir, onProgress)
+                        } else if (isXTwitterUrl(url)) {
+                            onProgress(20, "X sesi alternatif yoldan alınıyor...")
+                            downloadXViaSyndication(appContext, url, tmpDir, wantMp3 = true, onProgress = onProgress)
                         } else if (shouldRetryAfterUpdate(msg)) {
                             onProgress(10, "Motor güncelleniyor ve tekrar deneniyor...")
                             updateEngine(appContext)
@@ -165,6 +171,105 @@ object TikTokDownloader {
     private fun shouldRetryAfterUpdate(msg: String): Boolean {
         return msg.contains("Unable to extract webpage video data", ignoreCase = true) ||
             msg.contains("older than 90 days", ignoreCase = true)
+    }
+
+    private fun isXTwitterUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("://x.com/") ||
+            lower.contains("://www.x.com/") ||
+            lower.contains("://mobile.x.com/") ||
+            lower.contains("://twitter.com/") ||
+            lower.contains("://www.twitter.com/") ||
+            lower.contains("://mobile.twitter.com/")
+    }
+
+    private fun downloadXViaSyndication(
+        context: Context,
+        url: String,
+        tmpDir: File,
+        wantMp3: Boolean,
+        onProgress: (Int, String) -> Unit
+    ): File {
+        val tweetId = Regex("""/status/(\d+)""").find(url)?.groupValues?.get(1)
+            ?: error("X bağlantısında gönderi kimliği (/status/...) bulunamadı.")
+
+        onProgress(30, "X medyası alınıyor...")
+        val syndicationUrl = "https://cdn.syndication.twimg.com/tweet-result?id=$tweetId&token=1"
+        val jsonText = fetchText(syndicationUrl)
+        val root = JSONObject(jsonText)
+
+        var bestUrl: String? = null
+        var bestBitrate = -1
+
+        val mediaDetails = root.optJSONArray("mediaDetails")
+        if (mediaDetails != null) {
+            for (i in 0 until mediaDetails.length()) {
+                val item = mediaDetails.optJSONObject(i) ?: continue
+                val variants = item.optJSONObject("video_info")?.optJSONArray("variants") ?: continue
+                for (j in 0 until variants.length()) {
+                    val v = variants.optJSONObject(j) ?: continue
+                    if (v.optString("content_type") == "video/mp4") {
+                        val br = v.optInt("bitrate", 0)
+                        val vUrl = v.optString("url")
+                        if (vUrl.startsWith("http") && br >= bestBitrate) {
+                            bestBitrate = br
+                            bestUrl = vUrl
+                        }
+                    }
+                }
+            }
+        }
+
+        if (bestUrl == null) {
+            val videoVariants = root.optJSONObject("video")?.optJSONArray("variants")
+            if (videoVariants != null) {
+                for (j in 0 until videoVariants.length()) {
+                    val v = videoVariants.optJSONObject(j) ?: continue
+                    if (v.optString("type") == "video/mp4" || v.optString("src").contains(".mp4")) {
+                        val src = v.optString("src")
+                        if (src.startsWith("http")) {
+                            bestUrl = src
+                            break
+                        }
+                    }
+                }
+            }
+        }
+
+        val mp4Url = bestUrl
+            ?: error("Bu X gönderisinden video alınamadı (giriş gerektiren veya hassas içerik olabilir).")
+
+        onProgress(55, "X videosu indiriliyor...")
+        val mp4File = File(tmpDir, "x_$tweetId.mp4")
+        downloadUrlToFile(mp4Url, mp4File, referer = "https://x.com/")
+
+        if (!wantMp3) return mp4File
+
+        onProgress(78, "MP3 ses çıkarılıyor...")
+        val mp3File = File(tmpDir, "x_$tweetId.mp3")
+        val ffmpegBin = File(context.applicationInfo.nativeLibraryDir, "libffmpeg.so")
+        if (!ffmpegBin.exists()) {
+            error("FFmpeg motoru cihazda bulunamadı.")
+        }
+        val pb = ProcessBuilder(
+            ffmpegBin.absolutePath,
+            "-y",
+            "-i", mp4File.absolutePath,
+            "-vn",
+            "-c:a", "libmp3lame",
+            "-q:a", "2",
+            mp3File.absolutePath
+        ).apply {
+            environment()["LD_LIBRARY_PATH"] = context.applicationInfo.nativeLibraryDir
+            redirectErrorStream(true)
+        }
+        val proc = pb.start()
+        val ffOutput = proc.inputStream.bufferedReader().readText()
+        val exitCode = proc.waitFor()
+        if (exitCode != 0 || !mp3File.exists() || mp3File.length() == 0L) {
+            error("MP3 dönüştürme hatası (kod $exitCode): ${ffOutput.takeLast(300)}")
+        }
+        return mp3File
     }
 
     private fun downloadFreeImage(
