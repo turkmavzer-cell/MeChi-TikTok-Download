@@ -35,9 +35,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: MeChi-TikTok-Download-debug-apk
-          path: |
-            MeChi-TikTok-Download.apk
-            app/build/outputs/apk/debug/app-debug.apk
+          path: MeChi-TikTok-Download.apk
 
       - name: Publish Latest Release APK
         uses: softprops/action-gh-release@v2

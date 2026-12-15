@@ -39,10 +39,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                TikTokDownloader.ensureInitialized(getApplication())
+                val app = getApplication<Application>()
+                TikTokDownloader.ensureInitialized(app)
+                if (TikTokDownloader.shouldAutoUpdate(app)) {
+                    _uiState.update {
+                        it.copy(
+                            isUpdatingEngine = true,
+                            statusText = "Motor güncelleniyor..."
+                        )
+                    }
+                    runCatching { TikTokDownloader.updateEngine(app) }
+                }
                 _uiState.update {
                     it.copy(
                         isEngineReady = true,
+                        isUpdatingEngine = false,
                         statusText = "Hazır. TikTok linki yapıştırın."
                     )
                 }
@@ -50,6 +61,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         isEngineReady = false,
+                        isUpdatingEngine = false,
                         statusText = "Motor başlatılamadı",
                         errorMessage = e.localizedMessage ?: "Bilinmeyen başlatma hatası"
                     )

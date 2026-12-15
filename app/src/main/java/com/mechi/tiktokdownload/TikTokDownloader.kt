@@ -28,6 +28,10 @@ data class DownloadResult(
 
 object TikTokDownloader {
 
+    private const val PREFS_NAME = "mechi_prefs"
+    private const val KEY_LAST_UPDATE_MS = "last_ytdlp_update_ms"
+    private const val UPDATE_INTERVAL_MS = 24L * 60L * 60L * 1000L
+
     @Volatile
     private var initialized = false
     private val initLock = Any()
@@ -43,12 +47,28 @@ object TikTokDownloader {
         }
     }
 
+    fun shouldAutoUpdate(context: Context): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val lastMs = prefs.getLong(KEY_LAST_UPDATE_MS, 0L)
+        return System.currentTimeMillis() - lastMs > UPDATE_INTERVAL_MS
+    }
+
+    fun markUpdated(context: Context) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putLong(KEY_LAST_UPDATE_MS, System.currentTimeMillis())
+            .apply()
+    }
+
     fun updateEngine(context: Context): YoutubeDL.UpdateStatus {
         ensureInitialized(context)
-        return YoutubeDL.getInstance().updateYoutubeDL(
+        val status = YoutubeDL.getInstance().updateYoutubeDL(
             context.applicationContext,
             YoutubeDL.UpdateChannel.STABLE
         ) ?: YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE
+        markUpdated(context)
+        return status
     }
 
     fun download(
@@ -71,6 +91,14 @@ object TikTokDownloader {
                 if (photoUrl != null && (msg.contains("Unsupported URL", ignoreCase = true) || photoUrl.contains("/photo/"))) {
                     onProgress(15, "Photo Mode algılandı, görsel ve ses indiriliyor...")
                     downloadPhotoModeAsMp4(appContext, photoUrl, tmpDir, onProgress)
+                } else if (
+                    msg.contains("Unable to extract webpage video data", ignoreCase = true) ||
+                    msg.contains("older than 90 days", ignoreCase = true)
+                ) {
+                    onProgress(10, "Motor güncelleniyor ve tekrar deneniyor...")
+                    updateEngine(appContext)
+                    tmpDir.listFiles()?.forEach { it.deleteRecursively() }
+                    downloadStandardVideo(url, tmpDir, onProgress)
                 } else {
                     throw ex
                 }
@@ -91,6 +119,7 @@ object TikTokDownloader {
         onProgress: (Int, String) -> Unit
     ): File {
         val request = YoutubeDLRequest(url).apply {
+            addOption("--no-update")
             addOption("--no-playlist")
             addOption("--restrict-filenames")
             addOption("-f", "bv*+ba/b[ext=mp4]/b")
