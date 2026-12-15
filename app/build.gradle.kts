@@ -4,6 +4,17 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+val customKeystorePath = System.getenv("SIGNING_KEYSTORE_PATH")
+val customStorePassword = System.getenv("SIGNING_STORE_PASSWORD")
+val customKeyAlias = System.getenv("SIGNING_KEY_ALIAS")
+val customKeyPassword = System.getenv("SIGNING_KEY_PASSWORD")
+val hasCustomSigning = !customKeystorePath.isNullOrBlank() &&
+    !customStorePassword.isNullOrBlank() &&
+    !customKeyAlias.isNullOrBlank() &&
+    !customKeyPassword.isNullOrBlank() &&
+    file(customKeystorePath).exists()
+
 android {
     namespace = "com.mechi.tiktokdownload"
     compileSdk = 35
@@ -12,11 +23,22 @@ android {
         applicationId = "com.mechi.tiktokdownload"
         minSdk = 24
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.1.0"
+        versionCode = if (ciRunNumber != null) 10 + ciRunNumber else 4
+        versionName = "1.1.1"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
+        }
+    }
+
+    if (hasCustomSigning) {
+        signingConfigs {
+            getByName("debug") {
+                storeFile = file(customKeystorePath!!)
+                storePassword = customStorePassword
+                keyAlias = customKeyAlias
+                keyPassword = customKeyPassword
+            }
         }
     }
 
