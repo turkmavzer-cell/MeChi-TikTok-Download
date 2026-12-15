@@ -27,11 +27,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.VideoFile
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -42,6 +44,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -110,7 +113,8 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onClearClick = { viewModel.onTextChanged("") },
-                    onDownloadClick = viewModel::triggerManualDownload,
+                    onSelectFormat = viewModel::downloadSelectedFormat,
+                    onDismissFormatDialog = viewModel::dismissFormatDialog,
                     onUpdateEngineClick = viewModel::updateEngine
                 )
             }
@@ -140,10 +144,52 @@ private fun MeChiScreen(
     onTextChanged: (String) -> Unit,
     onPasteClick: () -> Unit,
     onClearClick: () -> Unit,
-    onDownloadClick: () -> Unit,
+    onSelectFormat: (DownloadFormat) -> Unit,
+    onDismissFormatDialog: () -> Unit,
     onUpdateEngineClick: () -> Unit
 ) {
     val context = LocalContext.current
+
+    if (state.showFormatDialog && state.detectedUrl != null && !state.isDownloading) {
+        AlertDialog(
+            onDismissRequest = onDismissFormatDialog,
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text(
+                    text = "Nasıl indirilsin?",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = "${state.detectedUrl.platform.displayName} bağlantısı için format seçin: MPEG4 (Video) veya MP3 (Ses).",
+                    color = Color(0xFFB8C0D0)
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = { onSelectFormat(DownloadFormat.MPEG4) },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    )
+                ) {
+                    Text("MPEG4", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                Button(
+                    onClick = { onSelectFormat(DownloadFormat.MP3) },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.secondary,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("MP3", fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -200,7 +246,7 @@ private fun MeChiScreen(
                         value = state.inputText,
                         onValueChange = onTextChanged,
                         modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("TikTok linkini yapıştır...") },
+                        placeholder = { Text("TikTok, YouTube veya Instagram linkini yapıştır...") },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
                         colors = OutlinedTextFieldDefaults.colors(
@@ -216,33 +262,46 @@ private fun MeChiScreen(
                         }
                     )
 
-                    Row(
+                    Button(
+                        onClick = onPasteClick,
+                        enabled = !state.isDownloading,
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        )
                     ) {
-                        Button(
-                            onClick = onPasteClick,
-                            enabled = !state.isDownloading,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
-                            )
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ContentPaste,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text("Yapıştır & İndir", fontWeight = FontWeight.SemiBold)
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ContentPaste,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Yapıştır", fontWeight = FontWeight.SemiBold)
+                    }
 
-                        if (state.inputText.isNotBlank()) {
+                    if (state.detectedUrl != null && !state.isDownloading) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { onSelectFormat(DownloadFormat.MPEG4) },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.VideoFile,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("MPEG4", fontWeight = FontWeight.SemiBold)
+                            }
                             Button(
-                                onClick = onDownloadClick,
-                                enabled = !state.isDownloading,
+                                onClick = { onSelectFormat(DownloadFormat.MP3) },
+                                modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = MaterialTheme.colorScheme.secondary,
@@ -250,9 +309,12 @@ private fun MeChiScreen(
                                 )
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Download,
-                                    contentDescription = "İndir"
+                                    imageVector = Icons.Rounded.AudioFile,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
                                 )
+                                Spacer(Modifier.width(6.dp))
+                                Text("MP3", fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -327,8 +389,9 @@ private fun MeChiScreen(
                                         fontWeight = FontWeight.Medium
                                     )
                                     val mb = item.sizeBytes / (1024.0 * 1024.0)
+                                    val tag = if (item.mimeType.startsWith("audio/")) "MP3" else "MP4"
                                     Text(
-                                        text = String.format(Locale.US, "%.2f MB", mb),
+                                        text = String.format(Locale.US, "%s • %.2f MB", tag, mb),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = Color(0xFF9EA7B8)
                                     )
@@ -336,10 +399,11 @@ private fun MeChiScreen(
                                 TextButton(
                                     onClick = {
                                         val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                                            setDataAndType(item.uri, "video/mp4")
+                                            setDataAndType(item.uri, item.mimeType)
                                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                         }
-                                        context.startActivity(Intent.createChooser(viewIntent, "Videoyu Aç"))
+                                        val title = if (item.mimeType.startsWith("audio/")) "Sesi Aç" else "Videoyu Aç"
+                                        context.startActivity(Intent.createChooser(viewIntent, title))
                                     }
                                 ) {
                                     Icon(

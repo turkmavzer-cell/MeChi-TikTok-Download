@@ -20,10 +20,16 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
+enum class DownloadFormat {
+    MPEG4,
+    MP3
+}
+
 data class DownloadResult(
     val uri: Uri,
     val fileName: String,
-    val sizeBytes: Long
+    val sizeBytes: Long,
+    val mimeType: String
 )
 
 object TikTokDownloader {
@@ -74,6 +80,7 @@ object TikTokDownloader {
     fun download(
         context: Context,
         url: String,
+        format: DownloadFormat,
         onProgress: (progressPercent: Int, statusText: String) -> Unit
     ): DownloadResult {
         ensureInitialized(context)
@@ -83,34 +90,67 @@ object TikTokDownloader {
         try {
             onProgress(5, "Bağlantı çözümleniyor...")
 
-            val mp4File = try {
-                downloadStandardVideo(url, tmpDir, onProgress)
-            } catch (ex: Exception) {
-                val msg = ex.message.orEmpty()
-                val photoUrl = extractPhotoUrlFromError(msg) ?: url.takeIf { it.contains("/photo/") }
-                if (photoUrl != null && (msg.contains("Unsupported URL", ignoreCase = true) || photoUrl.contains("/photo/"))) {
-                    onProgress(15, "Photo Mode algılandı, görsel ve ses indiriliyor...")
-                    downloadPhotoModeAsMp4(appContext, photoUrl, tmpDir, onProgress)
-                } else if (
-                    msg.contains("Unable to extract webpage video data", ignoreCase = true) ||
-                    msg.contains("older than 90 days", ignoreCase = true)
-                ) {
-                    onProgress(10, "Motor güncelleniyor ve tekrar deneniyor...")
-                    updateEngine(appContext)
-                    tmpDir.listFiles()?.forEach { it.deleteRecursively() }
-                    downloadStandardVideo(url, tmpDir, onProgress)
-                } else {
-                    throw ex
+            return when (format) {
+                DownloadFormat.MPEG4 -> {
+                    val mp4File = try {
+                        downloadStandardVideo(url, tmpDir, onProgress)
+                    } catch (ex: Exception) {
+                        val msg = ex.message.orEmpty()
+                        val photoUrl = extractPhotoUrlFromError(msg) ?: url.takeIf { it.contains("/photo/") }
+                        if (photoUrl != null && (msg.contains("Unsupported URL", ignoreCase = true) || photoUrl.contains("/photo/"))) {
+                            onProgress(15, "Photo Mode algılandı, görsel ve ses indiriliyor...")
+                            downloadPhotoModeAsMp4(appContext, photoUrl, tmpDir, onProgress)
+                        } else if (shouldRetryAfterUpdate(msg)) {
+                            onProgress(10, "Motor güncelleniyor ve tekrar deneniyor...")
+                            updateEngine(appContext)
+                            tmpDir.listFiles()?.forEach { it.deleteRecursively() }
+                            downloadStandardVideo(url, tmpDir, onProgress)
+                        } else {
+                            throw ex
+                        }
+                    }
+
+                    onProgress(95, "Galeriye kaydediliyor...")
+                    val saved = saveToMovies(appContext, mp4File)
+                    onProgress(100, "İndirme tamamlandı")
+                    saved
+                }
+
+                DownloadFormat.MP3 -> {
+                    val mp3File = try {
+                        val normalizedUrl = if (url.contains("/photo/")) url.replace("/photo/", "/video/") else url
+                        downloadAudioMp3(normalizedUrl, tmpDir, onProgress)
+                    } catch (ex: Exception) {
+                        val msg = ex.message.orEmpty()
+                        val photoUrl = extractPhotoUrlFromError(msg)
+                        if (photoUrl != null && msg.contains("Unsupported URL", ignoreCase = true)) {
+                            tmpDir.listFiles()?.forEach { it.deleteRecursively() }
+                            downloadAudioMp3(photoUrl.replace("/photo/", "/video/"), tmpDir, onProgress)
+                        } else if (shouldRetryAfterUpdate(msg)) {
+                            onProgress(10, "Motor güncelleniyor ve tekrar deneniyor...")
+                            updateEngine(appContext)
+                            tmpDir.listFiles()?.forEach { it.deleteRecursively() }
+                            val normalizedUrl = if (url.contains("/photo/")) url.replace("/photo/", "/video/") else url
+                            downloadAudioMp3(normalizedUrl, tmpDir, onProgress)
+                        } else {
+                            throw ex
+                        }
+                    }
+
+                    onProgress(95, "Müzik klasörüne kaydediliyor...")
+                    val saved = saveToMusic(appContext, mp3File)
+                    onProgress(100, "İndirme tamamlandı")
+                    saved
                 }
             }
-
-            onProgress(95, "Galeriye kaydediliyor...")
-            val saved = saveToMovies(appContext, mp4File)
-            onProgress(100, "İndirme tamamlandı")
-            return saved
         } finally {
             tmpDir.deleteRecursively()
         }
+    }
+
+    private fun shouldRetryAfterUpdate(msg: String): Boolean {
+        return msg.contains("Unable to extract webpage video data", ignoreCase = true) ||
+            msg.contains("older than 90 days", ignoreCase = true)
     }
 
     private fun downloadStandardVideo(
@@ -129,12 +169,41 @@ object TikTokDownloader {
 
         YoutubeDL.getInstance().execute(request, null) { progress, _, _ ->
             val pct = progress.toInt().coerceIn(0, 92)
-            val label = if (pct > 0) "İndiriliyor... %$pct" else "Video hazırlanıyor..."
+            val label = if (pct > 0) "Video indiriliyor... %$pct" else "Video hazırlanıyor..."
             onProgress(pct, label)
         }
 
         return findLargestMediaFile(tmpDir)
             ?: error("İndirilen video dosyası bulunamadı.")
+    }
+
+    private fun downloadAudioMp3(
+        url: String,
+        tmpDir: File,
+        onProgress: (Int, String) -> Unit
+    ): File {
+        val request = YoutubeDLRequest(url).apply {
+            addOption("--no-update")
+            addOption("--no-playlist")
+            addOption("--restrict-filenames")
+            addOption("-x")
+            addOption("--audio-format", "mp3")
+            addOption("--audio-quality", "0")
+            addOption("-o", File(tmpDir, "%(title).50s_%(id)s.%(ext)s").absolutePath)
+        }
+
+        YoutubeDL.getInstance().execute(request, null) { progress, _, _ ->
+            val pct = progress.toInt().coerceIn(0, 92)
+            val label = if (pct > 0) "Ses (MP3) indiriliyor... %$pct" else "Ses hazırlanıyor..."
+            onProgress(pct, label)
+        }
+
+        val mp3File = tmpDir.listFiles()
+            ?.filter { it.isFile && it.length() > 0 && it.extension.equals("mp3", ignoreCase = true) }
+            ?.maxByOrNull { it.length() }
+
+        return mp3File ?: findLargestMediaFile(tmpDir)
+            ?: error("İndirilen MP3 dosyası bulunamadı.")
     }
 
     private fun downloadPhotoModeAsMp4(
@@ -145,6 +214,7 @@ object TikTokDownloader {
     ): File {
         val videoFallbackUrl = photoUrl.replace("/photo/", "/video/")
         val audioRequest = YoutubeDLRequest(videoFallbackUrl).apply {
+            addOption("--no-update")
             addOption("--no-playlist")
             addOption("-o", File(tmpDir, "audio.%(ext)s").absolutePath)
         }
@@ -159,6 +229,7 @@ object TikTokDownloader {
 
         onProgress(55, "Görsel alınıyor...")
         val dumpRequest = YoutubeDLRequest(videoFallbackUrl).apply {
+            addOption("--no-update")
             addOption("--simulate")
             addOption("--dump-pages")
         }
@@ -301,7 +372,7 @@ object TikTokDownloader {
     }
 
     private fun saveToMovies(context: Context, sourceFile: File): DownloadResult {
-        val cleanName = sourceFile.name.ifBlank { "tiktok_${System.currentTimeMillis()}.mp4" }
+        val cleanName = sourceFile.name.ifBlank { "media_${System.currentTimeMillis()}.mp4" }
         val finalName = if (cleanName.endsWith(".mp4", ignoreCase = true)) cleanName else "$cleanName.mp4"
         val sizeBytes = sourceFile.length()
 
@@ -326,7 +397,7 @@ object TikTokDownloader {
             values.put(MediaStore.Video.Media.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
 
-            return DownloadResult(uri = uri, fileName = finalName, sizeBytes = sizeBytes)
+            return DownloadResult(uri = uri, fileName = finalName, sizeBytes = sizeBytes, mimeType = "video/mp4")
         } else {
             @Suppress("DEPRECATION")
             val moviesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
@@ -343,7 +414,57 @@ object TikTokDownloader {
             return DownloadResult(
                 uri = Uri.fromFile(destFile),
                 fileName = finalName,
-                sizeBytes = sizeBytes
+                sizeBytes = sizeBytes,
+                mimeType = "video/mp4"
+            )
+        }
+    }
+
+    private fun saveToMusic(context: Context, sourceFile: File): DownloadResult {
+        val cleanName = sourceFile.name.ifBlank { "audio_${System.currentTimeMillis()}.mp3" }
+        val finalName = if (cleanName.endsWith(".mp3", ignoreCase = true)) cleanName else "$cleanName.mp3"
+        val sizeBytes = sourceFile.length()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Audio.Media.DISPLAY_NAME, finalName)
+                put(MediaStore.Audio.Media.MIME_TYPE, "audio/mpeg")
+                put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/MeChiTikTok")
+                put(MediaStore.Audio.Media.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+                ?: error("Ses kaydı oluşturulamadı.")
+
+            resolver.openOutputStream(uri)?.use { out ->
+                FileInputStream(sourceFile).use { input ->
+                    input.copyTo(out)
+                }
+            } ?: error("Ses dosyası yazılamadı.")
+
+            values.clear()
+            values.put(MediaStore.Audio.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+
+            return DownloadResult(uri = uri, fileName = finalName, sizeBytes = sizeBytes, mimeType = "audio/mpeg")
+        } else {
+            @Suppress("DEPRECATION")
+            val musicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
+            val targetDir = File(musicDir, "MeChiTikTok").apply { mkdirs() }
+            val destFile = File(targetDir, finalName)
+            sourceFile.copyTo(destFile, overwrite = true)
+
+            MediaScannerConnection.scanFile(
+                context,
+                arrayOf(destFile.absolutePath),
+                arrayOf("audio/mpeg"),
+                null
+            )
+            return DownloadResult(
+                uri = Uri.fromFile(destFile),
+                fileName = finalName,
+                sizeBytes = sizeBytes,
+                mimeType = "audio/mpeg"
             )
         }
     }

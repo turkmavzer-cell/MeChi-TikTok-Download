@@ -15,11 +15,14 @@ import kotlinx.coroutines.launch
 data class DownloadedItem(
     val uri: Uri,
     val fileName: String,
-    val sizeBytes: Long
+    val sizeBytes: Long,
+    val mimeType: String
 )
 
 data class MainUiState(
     val inputText: String = "",
+    val detectedUrl: ParsedMediaUrl? = null,
+    val showFormatDialog: Boolean = false,
     val isEngineReady: Boolean = false,
     val isDownloading: Boolean = false,
     val isUpdatingEngine: Boolean = false,
@@ -34,7 +37,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
-    private var lastAutoTriggeredUrl: String? = null
+    private var lastPromptedUrl: String? = null
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -54,7 +57,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         isEngineReady = true,
                         isUpdatingEngine = false,
-                        statusText = "Hazır. TikTok linki yapıştırın."
+                        statusText = "Hazır. TikTok, YouTube veya Instagram linki yapıştırın."
                     )
                 }
             } catch (e: Exception) {
@@ -71,46 +74,83 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onTextChanged(newText: String) {
-        _uiState.update { it.copy(inputText = newText, errorMessage = null) }
-        val extracted = TikTokUrlParser.extractTikTokUrl(newText) ?: return
-        if (!_uiState.value.isDownloading && extracted != lastAutoTriggeredUrl) {
-            lastAutoTriggeredUrl = extracted
-            startDownload(extracted)
+        val detected = TikTokUrlParser.extractMediaUrl(newText)
+        if (detected == null) {
+            lastPromptedUrl = null
+            _uiState.update {
+                it.copy(
+                    inputText = newText,
+                    detectedUrl = null,
+                    showFormatDialog = false,
+                    errorMessage = null
+                )
+            }
+            return
+        }
+
+        val shouldPrompt = !_uiState.value.isDownloading && detected.url != lastPromptedUrl
+        if (shouldPrompt) {
+            lastPromptedUrl = detected.url
+        }
+        _uiState.update {
+            it.copy(
+                inputText = newText,
+                detectedUrl = detected,
+                showFormatDialog = if (shouldPrompt) true else it.showFormatDialog,
+                statusText = if (shouldPrompt) "${detected.platform.displayName} bağlantısı algılandı. Format seçin." else it.statusText,
+                errorMessage = null
+            )
         }
     }
 
     fun onSharedText(sharedText: String) {
-        val extracted = TikTokUrlParser.extractTikTokUrl(sharedText)
-        if (extracted != null) {
-            _uiState.update { it.copy(inputText = extracted, errorMessage = null) }
-            lastAutoTriggeredUrl = extracted
-            if (!_uiState.value.isDownloading) {
-                startDownload(extracted)
+        val detected = TikTokUrlParser.extractMediaUrl(sharedText)
+        if (detected != null) {
+            lastPromptedUrl = detected.url
+            _uiState.update {
+                it.copy(
+                    inputText = detected.url,
+                    detectedUrl = detected,
+                    showFormatDialog = !_uiState.value.isDownloading,
+                    statusText = "${detected.platform.displayName} bağlantısı algılandı. Format seçin.",
+                    errorMessage = null
+                )
             }
         } else {
             _uiState.update {
                 it.copy(
                     inputText = sharedText,
-                    errorMessage = "Paylaşılan metinde geçerli bir TikTok linki bulunamadı."
+                    detectedUrl = null,
+                    showFormatDialog = false,
+                    errorMessage = "Paylaşılan metinde geçerli bir TikTok, YouTube veya Instagram linki bulunamadı."
                 )
             }
         }
     }
 
-    fun triggerManualDownload() {
-        val current = _uiState.value.inputText
-        val extracted = TikTokUrlParser.extractTikTokUrl(current)
-        if (extracted == null) {
-            _uiState.update { it.copy(errorMessage = "Lütfen geçerli bir TikTok bağlantısı yapıştırın.") }
+    fun dismissFormatDialog() {
+        _uiState.update { it.copy(showFormatDialog = false) }
+    }
+
+    fun downloadSelectedFormat(format: DownloadFormat) {
+        val url = _uiState.value.detectedUrl?.url
+            ?: TikTokUrlParser.extractMediaUrl(_uiState.value.inputText)?.url
+        if (url == null) {
+            _uiState.update {
+                it.copy(
+                    showFormatDialog = false,
+                    errorMessage = "Lütfen geçerli bir TikTok, YouTube veya Instagram bağlantısı yapıştırın."
+                )
+            }
             return
         }
+        _uiState.update { it.copy(showFormatDialog = false) }
         if (!_uiState.value.isDownloading) {
-            lastAutoTriggeredUrl = extracted
-            startDownload(extracted)
+            startDownload(url, format)
         }
     }
 
-    private fun startDownload(url: String) {
+    private fun startDownload(url: String, format: DownloadFormat) {
         viewModelScope.launch(Dispatchers.IO) {
             _uiState.update {
                 it.copy(
@@ -121,7 +161,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             try {
-                val result = TikTokDownloader.download(getApplication(), url) { pct, msg ->
+                val result = TikTokDownloader.download(getApplication(), url, format) { pct, msg ->
                     _uiState.update {
                         it.copy(
                             progress = (pct / 100f).coerceIn(0f, 1f),
@@ -132,14 +172,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val item = DownloadedItem(
                     uri = result.uri,
                     fileName = result.fileName,
-                    sizeBytes = result.sizeBytes
+                    sizeBytes = result.sizeBytes,
+                    mimeType = result.mimeType
                 )
+                val folder = if (format == DownloadFormat.MPEG4) "Movies/MeChiTikTok" else "Music/MeChiTikTok"
                 _uiState.update {
                     it.copy(
                         isEngineReady = true,
                         isDownloading = false,
                         progress = 1f,
-                        statusText = "Kaydedildi: Movies/MeChiTikTok/${result.fileName}",
+                        statusText = "Kaydedildi: $folder/${result.fileName}",
                         recentDownloads = listOf(item) + it.recentDownloads
                     )
                 }
