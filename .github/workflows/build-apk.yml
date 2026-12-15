@@ -61,18 +61,18 @@ jobs:
           sed -i 's/\r$//' gradlew
           chmod +x ./gradlew
           ./gradlew assembleDebug --no-daemon
-          cp app/build/outputs/apk/debug/app-debug.apk MeChi-TikTok-Download.apk
+          cp app/build/outputs/apk/debug/app-debug.apk MeChi-Save.apk
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: MeChi-TikTok-Download-debug-apk
-          path: MeChi-TikTok-Download.apk
+          name: MeChi-Save-debug-apk
+          path: MeChi-Save.apk
 
       - name: Publish Latest Release APK
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: MeChi TikTok Download (Latest APK)
-          files: MeChi-TikTok-Download.apk
+          name: MeChi Save (Latest APK)
+          files: MeChi-Save.apk
           make_latest: true

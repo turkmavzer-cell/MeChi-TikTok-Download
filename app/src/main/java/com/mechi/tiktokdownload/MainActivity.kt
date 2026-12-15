@@ -197,7 +197,7 @@ private fun MeChiScreen(
             TopAppBar(
                 title = {
                     Text(
-                        text = "MeChi TikTok",
+                        text = "MeChi Save",
                         fontWeight = FontWeight.Bold
                     )
                 },
