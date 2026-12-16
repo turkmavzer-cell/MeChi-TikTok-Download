@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
@@ -24,6 +25,10 @@ URL_REGEX = re.compile(r"https?://[^\s]+", re.IGNORECASE)
 DIRECT_IMAGE_EXT_REGEX = re.compile(r"\.(jpe?g|png|webp)$", re.IGNORECASE)
 
 
+class DownloadCancelled(Exception):
+    pass
+
+
 @dataclass
 class ParsedMediaUrl:
     url: str
@@ -31,11 +36,28 @@ class ParsedMediaUrl:
     kind: str  # "VIDEO_OR_AUDIO" or "FREE_IMAGE"
 
 
+def extract_all_media_urls(text: str) -> list[ParsedMediaUrl]:
+    seen: set[str] = set()
+    results: list[ParsedMediaUrl] = []
+    for raw in URL_REGEX.findall(text or ""):
+        clean = raw.rstrip(".,;)]>\"'")
+        if clean not in seen:
+            seen.add(clean)
+            results.append(_classify_url(clean))
+    return results
+
+
 def extract_media_url(text: str) -> Optional[ParsedMediaUrl]:
-    matches = URL_REGEX.findall(text or "")
-    if not matches:
-        return None
-    clean = matches[-1].rstrip(".,;)]>\"'")
+    items = extract_all_media_urls(text)
+    return items[-1] if items else None
+
+
+def is_playlist_url(url: str) -> bool:
+    lower = (url or "").lower()
+    return "list=" in lower or "/playlist" in lower
+
+
+def _classify_url(clean: str) -> ParsedMediaUrl:
     parsed = urllib.parse.urlparse(clean)
     host = (parsed.hostname or "").lower().removeprefix("www.").removeprefix("m.")
     path = (parsed.path or "").lower()
@@ -136,6 +158,35 @@ def _download_file(url: str, target: str, referer: str = "") -> str:
     return ctype
 
 
+def fetch_preview(url: str) -> Optional[tuple[str, Optional[int], Optional[bytes]]]:
+    try:
+        ydl_opts = {
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+            "skip_download": True,
+        }
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+        if not info:
+            return None
+        title = info.get("title") or info.get("fulltitle") or "Video"
+        duration = info.get("duration")
+        dur_int = int(duration) if isinstance(duration, (int, float)) and duration > 0 else None
+        thumb_bytes = None
+        thumb_url = info.get("thumbnail")
+        if thumb_url and str(thumb_url).startswith("http"):
+            try:
+                req = urllib.request.Request(thumb_url, headers={"User-Agent": USER_AGENT})
+                with urllib.request.urlopen(req, timeout=8) as r:
+                    thumb_bytes = r.read()
+            except Exception:
+                thumb_bytes = None
+        return str(title), dur_int, thumb_bytes
+    except Exception:
+        return None
+
+
 def _resolve_high_res_image(page_url: str, html: str) -> Optional[str]:
     lower = page_url.lower()
     if "pexels.com" in lower:
@@ -178,8 +229,14 @@ def _resolve_high_res_image(page_url: str, html: str) -> Optional[str]:
 
 
 def _download_x_syndication(
-    url: str, tmp_dir: str, want_mp3: bool, ffmpeg_exe: str, progress_cb: Callable[[int, str], None], audio_bitrate: str = "320k"
-) -> tuple[str, str]:
+    url: str,
+    tmp_dir: str,
+    want_mp3: bool,
+    ffmpeg_exe: str,
+    progress_cb: Callable[[int, str], None],
+    audio_bitrate: str = "320k",
+    cancel_event: Optional[threading.Event] = None,
+) -> list[tuple[str, str]]:
     m = re.search(r"/status/(\d+)", url)
     if not m:
         raise RuntimeError("X bağlantısında gönderi kimliği (/status/...) bulunamadı.")
@@ -190,7 +247,7 @@ def _download_x_syndication(
 
     best_url = None
     best_br = -1
-    photo_url = None
+    photo_urls: list[str] = []
     for item in root.get("mediaDetails", []) or []:
         variants = (item.get("video_info") or {}).get("variants") or []
         if variants:
@@ -200,15 +257,16 @@ def _download_x_syndication(
                     if br >= best_br:
                         best_br = br
                         best_url = v["url"]
-        elif not photo_url and item.get("type") == "photo":
+        elif item.get("type") == "photo":
             pu = str(item.get("media_url_https", ""))
-            if pu.startswith("http"):
-                photo_url = f"{pu}?name=orig"
+            if pu.startswith("http") and f"{pu}?name=orig" not in photo_urls:
+                photo_urls.append(f"{pu}?name=orig")
 
-    if not photo_url:
-        photos = root.get("photos") or []
-        if photos and str(photos[0].get("url", "")).startswith("http"):
-            photo_url = photos[0]["url"]
+    if not photo_urls:
+        for p in root.get("photos") or []:
+            pu = str(p.get("url", ""))
+            if pu.startswith("http") and pu not in photo_urls:
+                photo_urls.append(pu)
 
     if not best_url:
         for v in (root.get("video") or {}).get("variants") or []:
@@ -217,13 +275,18 @@ def _download_x_syndication(
                 best_url = src
                 break
 
-    if not best_url and photo_url:
+    if not best_url and photo_urls:
         if want_mp3:
             raise RuntimeError("Bu X gönderisinde ses/video yok, yalnızca görsel var.")
-        progress_cb(55, "X görseli indiriliyor...")
-        img_path = os.path.join(tmp_dir, f"x_{tweet_id}.jpg")
-        _download_file(photo_url, img_path, referer="https://x.com/")
-        return img_path, "IMG"
+        out_imgs: list[tuple[str, str]] = []
+        for idx, pu in enumerate(photo_urls, 1):
+            if cancel_event and cancel_event.is_set():
+                raise DownloadCancelled("İndirme iptal edildi.")
+            progress_cb(45 + int(idx * 40 / len(photo_urls)), f"X görseli indiriliyor ({idx}/{len(photo_urls)})...")
+            img_path = os.path.join(tmp_dir, f"x_{tweet_id}_{idx}.jpg")
+            _download_file(pu, img_path, referer="https://x.com/")
+            out_imgs.append((img_path, "IMG"))
+        return out_imgs
 
     if not best_url:
         raise RuntimeError("Bu X gönderisinden medya alınamadı (giriş gerektiren veya hassas içerik olabilir).")
@@ -232,7 +295,7 @@ def _download_x_syndication(
     mp4_path = os.path.join(tmp_dir, f"x_{tweet_id}.mp4")
     _download_file(best_url, mp4_path, referer="https://x.com/")
     if not want_mp3:
-        return mp4_path, "MP4"
+        return [(mp4_path, "MP4")]
 
     progress_cb(78, "MP3 ses çıkarılıyor...")
     mp3_path = os.path.join(tmp_dir, f"x_{tweet_id}.mp3")
@@ -242,11 +305,16 @@ def _download_x_syndication(
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    return mp3_path, "MP3"
+    return [(mp3_path, "MP3")]
 
 
 def _download_tiktok_photo_mode(
-    photo_url: str, tmp_dir: str, want_mp3: bool, ffmpeg_exe: str, progress_cb: Callable[[int, str], None]
+    photo_url: str,
+    tmp_dir: str,
+    want_mp3: bool,
+    ffmpeg_exe: str,
+    progress_cb: Callable[[int, str], None],
+    cancel_event: Optional[threading.Event] = None,
 ) -> str:
     video_url = photo_url.replace("/photo/", "/video/")
     progress_cb(20, "Photo Mode ses indiriliyor...")
@@ -258,7 +326,7 @@ def _download_tiktok_photo_mode(
         "ffmpeg_location": ffmpeg_exe,
     }
     if want_mp3:
-        ydl_opts["postprocessors"] = [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "0"}]
+        ydl_opts["postprocessors"] = [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "320"}]
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         ydl.download([video_url])
 
@@ -269,7 +337,7 @@ def _download_tiktok_photo_mode(
     if want_mp3:
         return audio_path
 
-    progress_cb(50, "Photo Mode görseli alınıyor...")
+    progress_cb(50, "Photo Mode görselleri alınıyor...")
     proc = subprocess.run(
         ["yt-dlp", "--simulate", "--dump-pages", video_url],
         capture_output=True,
@@ -277,7 +345,7 @@ def _download_tiktok_photo_mode(
     )
     out = proc.stdout + "\n" + proc.stderr
     lines = [l.strip() for l in out.splitlines() if l.strip()]
-    img_urls = []
+    slides_urls: list[list[str]] = []
     for i, l in enumerate(lines):
         if "Dumping request" in l and i + 1 < len(lines):
             try:
@@ -295,62 +363,70 @@ def _download_tiktok_photo_mode(
                     .get("imagePost", {})
                     .get("images", [])
                 )
-                if imgs:
-                    img_urls = imgs[0].get("imageURL", {}).get("urlList", [])
+                for im_obj in imgs:
+                    ul = im_obj.get("imageURL", {}).get("urlList", [])
+                    if ul:
+                        slides_urls.append(ul)
+                if slides_urls:
                     break
 
-    if not img_urls:
+    if not slides_urls:
         raise RuntimeError("Photo Mode görsel bağlantısı bulunamadı.")
 
-    raw_img = os.path.join(tmp_dir, "slide.img")
-    for u in img_urls:
-        try:
-            _download_file(u, raw_img, referer="https://www.tiktok.com/")
-            break
-        except Exception:
-            continue
-
-    png_img = os.path.join(tmp_dir, "slide.png")
-    with Image.open(raw_img) as im:
-        im.convert("RGB").save(png_img, "PNG")
+    png_slides: list[str] = []
+    for idx, url_list in enumerate(slides_urls):
+        if cancel_event and cancel_event.is_set():
+            raise DownloadCancelled("İndirme iptal edildi.")
+        progress_cb(50 + int((idx + 1) * 20 / len(slides_urls)), f"Görsel indiriliyor ({idx + 1}/{len(slides_urls)})...")
+        raw_img = os.path.join(tmp_dir, f"slide_{idx}.img")
+        for u in url_list:
+            try:
+                _download_file(u, raw_img, referer="https://www.tiktok.com/")
+                break
+            except Exception:
+                continue
+        png_img = os.path.join(tmp_dir, f"slide_{idx:03d}.png")
+        with Image.open(raw_img) as im:
+            im.convert("RGB").save(png_img, "PNG")
+        png_slides.append(png_img)
 
     progress_cb(75, "Video birleştiriliyor...")
     m_id = re.search(r"/(?:photo|video)/(\d+)", photo_url)
     post_id = m_id.group(1) if m_id else "photo"
     out_mp4 = os.path.join(tmp_dir, f"tiktok_photo_{post_id}.mp4")
-    subprocess.run(
-        [
-            ffmpeg_exe,
-            "-y",
-            "-loop",
-            "1",
-            "-framerate",
-            "1",
-            "-i",
-            png_img,
-            "-i",
-            audio_path,
-            "-c:v",
-            "libx264",
-            "-tune",
-            "stillimage",
-            "-pix_fmt",
-            "yuv420p",
-            "-vf",
-            "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            "-shortest",
-            "-movflags",
-            "+faststart",
+
+    if len(png_slides) == 1:
+        cmd = [
+            ffmpeg_exe, "-y",
+            "-loop", "1", "-framerate", "1", "-i", png_slides[0],
+            "-i", audio_path,
+            "-c:v", "libx264", "-tune", "stillimage", "-pix_fmt", "yuv420p",
+            "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            "-c:a", "aac", "-b:a", "192k",
+            "-shortest", "-movflags", "+faststart",
             out_mp4,
-        ],
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+        ]
+    else:
+        concat_txt = os.path.join(tmp_dir, "slides.txt")
+        with open(concat_txt, "w", encoding="utf-8") as cf:
+            for _ in range(6):
+                for s in png_slides:
+                    safe_s = s.replace("\\", "/")
+                    cf.write(f"file '{safe_s}'\nduration 3\n")
+            safe_last = png_slides[-1].replace("\\", "/")
+            cf.write(f"file '{safe_last}'\n")
+        cmd = [
+            ffmpeg_exe, "-y",
+            "-f", "concat", "-safe", "0", "-i", concat_txt,
+            "-i", audio_path,
+            "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-vf", "scale=1080:-2:force_original_aspect_ratio=decrease,pad=1080:ceil(ih/2)*2:(ow-iw)/2:0:black",
+            "-c:a", "aac", "-b:a", "192k",
+            "-shortest", "-movflags", "+faststart",
+            out_mp4,
+        ]
+
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return out_mp4
 
 
@@ -363,13 +439,23 @@ VIDEO_QUALITY_MAP = {
 
 
 def download_media(
-    url: str, fmt: str, progress_cb: Callable[[int, str], None], quality: str = "best"
-) -> tuple[str, int, str]:
+    url: str,
+    fmt: str,
+    progress_cb: Callable[[int, str], None],
+    quality: str = "best",
+    allow_playlist: bool = False,
+    cancel_event: Optional[threading.Event] = None,
+) -> list[tuple[str, int, str]]:
     ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
     out_dir = get_output_dir()
 
+    def _check_cancel():
+        if cancel_event and cancel_event.is_set():
+            raise DownloadCancelled("İndirme iptal edildi.")
+
     with tempfile.TemporaryDirectory() as tmp_dir:
         progress_cb(5, "Bağlantı çözümleniyor...")
+        _check_cancel()
 
         if fmt == "IMAGE":
             if re.search(r"\.(jpe?g|png|webp)(\?.*)?$", url, re.IGNORECASE):
@@ -380,6 +466,7 @@ def download_media(
                 img_url = _resolve_high_res_image(url, html)
                 if not img_url:
                     raise RuntimeError("Bu sayfadan yüksek çözünürlüklü görsel alınamadı.")
+            _check_cancel()
             progress_cb(55, "Görsel indiriliyor...")
             tmp_raw = os.path.join(tmp_dir, "dl_img")
             ctype = _download_file(img_url, tmp_raw, referer=url)
@@ -387,12 +474,13 @@ def download_media(
             dest = _unique_dest_path(out_dir, f"mechi_img.{ext}")
             shutil.copy2(tmp_raw, dest)
             progress_cb(100, "İndirme tamamlandı")
-            return dest, os.path.getsize(dest), "IMG"
+            return [(dest, os.path.getsize(dest), "IMG")]
 
         want_mp3 = fmt == "MP3"
-        src_file = None
+        src_files: list[str] = []
 
         def _hook(d):
+            _check_cancel()
             if d.get("status") == "downloading":
                 total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
                 downloaded = d.get("downloaded_bytes") or 0
@@ -403,10 +491,10 @@ def download_media(
         ydl_opts = {
             "quiet": True,
             "no_warnings": True,
-            "noplaylist": True,
+            "noplaylist": not allow_playlist,
             "restrictfilenames": True,
             "ffmpeg_location": ffmpeg_exe,
-            "outtmpl": os.path.join(tmp_dir, "%(title).50s_%(id)s.%(ext)s"),
+            "outtmpl": os.path.join(tmp_dir, "%(autonumber)s_%(title).45s_%(id)s.%(ext)s"),
             "progress_hooks": [_hook],
         }
         if want_mp3:
@@ -423,20 +511,25 @@ def download_media(
             target_url = url.replace("/photo/", "/video/") if "/photo/" in url and want_mp3 else url
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 ydl.download([target_url])
+        except DownloadCancelled:
+            raise
         except Exception as exc:
+            _check_cancel()
             msg = str(exc)
             m_photo = re.search(r"https?://(?:www\.|m\.)?tiktok\.com/[^\s]+/photo/\d+[^\s]*", msg)
             photo_url = m_photo.group(0) if m_photo else (url if "/photo/" in url else None)
             if photo_url and ("Unsupported URL" in msg or "/photo/" in photo_url):
-                src_file = _download_tiktok_photo_mode(photo_url, tmp_dir, want_mp3, ffmpeg_exe, progress_cb)
+                src_files = [_download_tiktok_photo_mode(photo_url, tmp_dir, want_mp3, ffmpeg_exe, progress_cb, cancel_event)]
             elif _is_x_url(url):
                 audio_br = f"{quality}k" if quality in ("320", "192", "128") else "320k"
-                src_file, x_tag = _download_x_syndication(url, tmp_dir, want_mp3, ffmpeg_exe, progress_cb, audio_br)
-                if x_tag == "IMG":
-                    dest = _unique_dest_path(out_dir, os.path.basename(src_file))
-                    shutil.copy2(src_file, dest)
-                    progress_cb(100, "İndirme tamamlandı")
-                    return dest, os.path.getsize(dest), "IMG"
+                x_res = _download_x_syndication(url, tmp_dir, want_mp3, ffmpeg_exe, progress_cb, audio_br, cancel_event)
+                saved_x: list[tuple[str, int, str]] = []
+                for fpath, x_tag in x_res:
+                    dest = _unique_dest_path(out_dir, os.path.basename(fpath))
+                    shutil.copy2(fpath, dest)
+                    saved_x.append((dest, os.path.getsize(dest), x_tag))
+                progress_cb(100, "İndirme tamamlandı")
+                return saved_x
             elif not want_mp3 and any(k in msg.lower() for k in ("no video", "there is no video", "unsupported url", "no media")):
                 progress_cb(20, "Video bulunamadı, görsel indiriliyor...")
                 html = _fetch_text(url)
@@ -449,25 +542,30 @@ def download_media(
                 dest = _unique_dest_path(out_dir, f"mechi_img.{ext}")
                 shutil.copy2(tmp_raw, dest)
                 progress_cb(100, "İndirme tamamlandı")
-                return dest, os.path.getsize(dest), "IMG"
+                return [(dest, os.path.getsize(dest), "IMG")]
             else:
                 raise
 
-        if not src_file:
-            candidates = [
+        _check_cancel()
+        if not src_files:
+            candidates = sorted(
                 os.path.join(tmp_dir, f)
                 for f in os.listdir(tmp_dir)
-                if os.path.isfile(os.path.join(tmp_dir, f)) and not f.endswith(".part")
-            ]
+                if os.path.isfile(os.path.join(tmp_dir, f)) and not f.endswith((".part", ".ytdl"))
+            )
             if want_mp3:
                 mp3s = [c for c in candidates if c.lower().endswith(".mp3")]
                 candidates = mp3s or candidates
             if not candidates:
                 raise RuntimeError("İndirilen dosya bulunamadı.")
-            src_file = max(candidates, key=os.path.getsize)
+            src_files = candidates
 
         progress_cb(95, "Klasöre kaydediliyor...")
-        dest = _unique_dest_path(out_dir, os.path.basename(src_file))
-        shutil.copy2(src_file, dest)
+        saved: list[tuple[str, int, str]] = []
+        tag = "MP3" if want_mp3 else "MP4"
+        for src_file in src_files:
+            dest = _unique_dest_path(out_dir, os.path.basename(src_file))
+            shutil.copy2(src_file, dest)
+            saved.append((dest, os.path.getsize(dest), tag))
         progress_cb(100, "İndirme tamamlandı")
-        return dest, os.path.getsize(dest), ("MP3" if want_mp3 else "MP4")
+        return saved

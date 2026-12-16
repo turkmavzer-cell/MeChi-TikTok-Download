@@ -20,6 +20,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -40,19 +41,23 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -66,7 +71,6 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.darkColorScheme
@@ -80,9 +84,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -100,21 +107,26 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
 
-    private val storagePermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { /* Best-effort for Android <= 9 */ }
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { /* Best-effort runtime permissions */ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
-            val granted = ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.WRITE_EXTERNAL_STORAGE
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-            }
+        val neededPermissions = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+        ) {
+            neededPermissions.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            neededPermissions.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (neededPermissions.isNotEmpty()) {
+            permissionLauncher.launch(neededPermissions.toTypedArray())
         }
 
         handleShareIntent(intent)
@@ -146,10 +158,14 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onClearClick = { viewModel.onTextChanged("") },
+                        onAllowPlaylistChange = viewModel::setAllowPlaylist,
                         onToggleFormatMenu = viewModel::toggleFormatMenu,
                         onSelectVideoQuality = viewModel::downloadVideo,
                         onSelectAudioQuality = viewModel::downloadAudio,
                         onSelectImage = viewModel::downloadImage,
+                        onCancelDownload = viewModel::cancelActiveDownload,
+                        onClearQueue = viewModel::clearQueue,
+                        onDeleteItem = viewModel::deleteDownloadedItem,
                         onUpdateEngineClick = viewModel::updateEngine
                     )
 
@@ -313,10 +329,14 @@ private fun MeChiScreen(
     onTextChanged: (String) -> Unit,
     onPasteClick: () -> Unit,
     onClearClick: () -> Unit,
+    onAllowPlaylistChange: (Boolean) -> Unit,
     onToggleFormatMenu: (DownloadFormat) -> Unit,
     onSelectVideoQuality: (VideoQuality) -> Unit,
     onSelectAudioQuality: (AudioQuality) -> Unit,
     onSelectImage: () -> Unit,
+    onCancelDownload: () -> Unit,
+    onClearQueue: () -> Unit,
+    onDeleteItem: (DownloadedItem) -> Unit,
     onUpdateEngineClick: () -> Unit
 ) {
     val context = LocalContext.current
@@ -362,7 +382,7 @@ private fun MeChiScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -371,7 +391,7 @@ private fun MeChiScreen(
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     OutlinedTextField(
                         value = state.inputText,
@@ -395,7 +415,6 @@ private fun MeChiScreen(
 
                     Button(
                         onClick = onPasteClick,
-                        enabled = !state.isDownloading,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
@@ -409,11 +428,91 @@ private fun MeChiScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text("Yapıştır", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (state.isDownloading) "Sıraya Yapıştır" else "Yapıştır",
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
 
-                    if (detected != null && !state.isDownloading) {
-                        if (detected.kind == MediaKind.FREE_IMAGE) {
+                    if (state.detectedUrls.size == 1 && (state.isLoadingPreview || state.preview != null)) {
+                        Surface(
+                            color = Color(0xFF0E1118),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, Color(0xFF262D3D)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                if (state.previewBitmap != null) {
+                                    Image(
+                                        bitmap = state.previewBitmap.asImageBitmap(),
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(56.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(56.dp)
+                                            .background(Color(0xFF1A2030), RoundedCornerShape(8.dp)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (state.isLoadingPreview) {
+                                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                        } else {
+                                            Icon(Icons.Rounded.VideoFile, contentDescription = null, tint = Color(0xFF9EA7B8))
+                                        }
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = state.preview?.title ?: "Önizleme yükleniyor...",
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color(0xFFF3F5F8)
+                                    )
+                                    val durText = formatDuration(state.preview?.durationSeconds)
+                                    val meta = listOfNotNull(detected?.platformName, durText).joinToString(" • ")
+                                    if (meta.isNotBlank()) {
+                                        Text(
+                                            text = meta,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFF9EA7B8)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (detected != null) {
+                        if (state.detectedUrls.size == 1 && TikTokUrlParser.isPlaylistUrl(detected.url)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onAllowPlaylistChange(!state.allowPlaylist) }
+                            ) {
+                                Checkbox(
+                                    checked = state.allowPlaylist,
+                                    onCheckedChange = onAllowPlaylistChange
+                                )
+                                Text(
+                                    text = "Oynatma listesini de indir (tüm liste)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFFB8C0D0)
+                                )
+                            }
+                        }
+
+                        if (detected.kind == MediaKind.FREE_IMAGE && state.detectedUrls.size == 1) {
                             OutlinedButton(
                                 onClick = onSelectImage,
                                 modifier = Modifier.fillMaxWidth(),
@@ -425,7 +524,10 @@ private fun MeChiScreen(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(Modifier.width(6.dp))
-                                Text("Görseli İndir (HD)", fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    if (state.isDownloading) "Görseli Sıraya Ekle (HD)" else "Görseli İndir (HD)",
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         } else {
                             Row(
@@ -521,14 +623,50 @@ private fun MeChiScreen(
                     }
 
                     if (state.isDownloading) {
-                        LinearProgressIndicator(
-                            progress = { state.progress },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp),
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = Color(0xFF232938)
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            LinearProgressIndicator(
+                                progress = { state.progress },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(6.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                                trackColor = Color(0xFF232938)
+                            )
+                            IconButton(
+                                onClick = onCancelDownload,
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Cancel,
+                                    contentDescription = "İptal Et",
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    }
+
+                    if (state.queue.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Sırada bekleyen: ${state.queue.size} indirme",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Temizle",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF9EA7B8),
+                                modifier = Modifier.clickable(onClick = onClearQueue)
+                            )
+                        }
                     }
 
                     Text(
@@ -559,10 +697,10 @@ private fun MeChiScreen(
 
             if (state.recentDownloads.isNotEmpty()) {
                 Text(
-                    text = "İndirilenler",
+                    text = "İndirilenler (${state.recentDownloads.size})",
                     style = MaterialTheme.typography.titleSmall,
                     color = Color(0xFF9EA7B8),
-                    modifier = Modifier.padding(top = 4.dp)
+                    modifier = Modifier.padding(top = 2.dp)
                 )
                 LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -577,9 +715,8 @@ private fun MeChiScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -601,7 +738,7 @@ private fun MeChiScreen(
                                         color = Color(0xFF9EA7B8)
                                     )
                                 }
-                                TextButton(
+                                IconButton(
                                     onClick = {
                                         val viewIntent = Intent(Intent.ACTION_VIEW).apply {
                                             setDataAndType(item.uri, item.mimeType)
@@ -613,15 +750,43 @@ private fun MeChiScreen(
                                             else -> "Videoyu Aç"
                                         }
                                         context.startActivity(Intent.createChooser(viewIntent, title))
-                                    }
+                                    },
+                                    modifier = Modifier.size(36.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.PlayArrow,
-                                        contentDescription = null,
+                                        contentDescription = "Aç",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = item.mimeType
+                                            putExtra(Intent.EXTRA_STREAM, item.uri)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(Intent.createChooser(shareIntent, "Paylaş"))
+                                    },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Share,
+                                        contentDescription = "Paylaş",
+                                        tint = Color(0xFF9EA7B8),
                                         modifier = Modifier.size(18.dp)
                                     )
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Aç")
+                                }
+                                IconButton(
+                                    onClick = { onDeleteItem(item) },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Delete,
+                                        contentDescription = "Sil",
+                                        tint = Color(0xFFFF5C77),
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                 }
                             }
                         }
@@ -658,5 +823,17 @@ private fun QualityOptionRow(
             tint = accentColor,
             modifier = Modifier.size(18.dp)
         )
+    }
+}
+
+private fun formatDuration(seconds: Long?): String? {
+    if (seconds == null || seconds <= 0) return null
+    val h = seconds / 3600
+    val m = (seconds % 3600) / 60
+    val s = seconds % 60
+    return if (h > 0) {
+        String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+    } else {
+        String.format(Locale.US, "%02d:%02d", m, s)
     }
 }

@@ -20,9 +20,28 @@ object TikTokUrlParser {
     )
     private val DIRECT_IMAGE_EXT_REGEX = Regex("""\.(jpe?g|png|webp)$""", RegexOption.IGNORE_CASE)
 
+    fun extractAllMediaUrls(input: String): List<ParsedMediaUrl> {
+        val seen = LinkedHashSet<String>()
+        val results = mutableListOf<ParsedMediaUrl>()
+        for (match in URL_REGEX.findAll(input)) {
+            val clean = match.value.trimEnd('.', ',', ';', ')', ']', '>', '"', '\'')
+            if (seen.add(clean)) {
+                results.add(classifyUrl(clean))
+            }
+        }
+        return results
+    }
+
     fun extractMediaUrl(input: String): ParsedMediaUrl? {
-        val match = URL_REGEX.findAll(input).lastOrNull() ?: return null
-        val clean = match.value.trimEnd('.', ',', ';', ')', ']', '>', '"', '\'')
+        return extractAllMediaUrls(input).lastOrNull()
+    }
+
+    fun isPlaylistUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("list=") || lower.contains("/playlist")
+    }
+
+    private fun classifyUrl(clean: String): ParsedMediaUrl {
         val uri = runCatching { URI(clean) }.getOrNull()
         val host = uri?.host?.lowercase()?.removePrefix("www.")?.removePrefix("m.") ?: ""
         val path = uri?.path?.lowercase().orEmpty()
