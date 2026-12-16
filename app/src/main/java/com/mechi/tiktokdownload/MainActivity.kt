@@ -45,10 +45,7 @@ import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
@@ -159,9 +156,8 @@ class MainActivity : ComponentActivity() {
                         },
                         onClearClick = { viewModel.onTextChanged("") },
                         onAllowPlaylistChange = viewModel::setAllowPlaylist,
-                        onToggleFormatMenu = viewModel::toggleFormatMenu,
-                        onSelectVideoQuality = viewModel::downloadVideo,
-                        onSelectAudioQuality = viewModel::downloadAudio,
+                        onDownloadVideo = { viewModel.downloadVideo() },
+                        onDownloadAudio = { viewModel.downloadAudio() },
                         onSelectImage = viewModel::downloadImage,
                         onCancelDownload = viewModel::cancelActiveDownload,
                         onClearQueue = viewModel::clearQueue,
@@ -330,9 +326,8 @@ private fun MeChiScreen(
     onPasteClick: () -> Unit,
     onClearClick: () -> Unit,
     onAllowPlaylistChange: (Boolean) -> Unit,
-    onToggleFormatMenu: (DownloadFormat) -> Unit,
-    onSelectVideoQuality: (VideoQuality) -> Unit,
-    onSelectAudioQuality: (AudioQuality) -> Unit,
+    onDownloadVideo: () -> Unit,
+    onDownloadAudio: () -> Unit,
     onSelectImage: () -> Unit,
     onCancelDownload: () -> Unit,
     onClearQueue: () -> Unit,
@@ -534,15 +529,11 @@ private fun MeChiScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                val mp4Open = state.expandedFormat == DownloadFormat.MPEG4
                                 OutlinedButton(
-                                    onClick = { onToggleFormatMenu(DownloadFormat.MPEG4) },
+                                    onClick = onDownloadVideo,
                                     modifier = Modifier.weight(1f),
                                     shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (mp4Open) MaterialTheme.colorScheme.primary else Color(0xFF2A3142)
-                                    )
+                                    border = BorderStroke(1.dp, Color(0xFF2A3142))
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.VideoFile,
@@ -551,17 +542,10 @@ private fun MeChiScreen(
                                     )
                                     Spacer(Modifier.width(6.dp))
                                     Text("MPEG4", fontWeight = FontWeight.SemiBold)
-                                    Spacer(Modifier.width(4.dp))
-                                    Icon(
-                                        imageVector = if (mp4Open) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
                                 }
 
-                                val mp3Open = state.expandedFormat == DownloadFormat.MP3
                                 Button(
-                                    onClick = { onToggleFormatMenu(DownloadFormat.MP3) },
+                                    onClick = onDownloadAudio,
                                     modifier = Modifier.weight(1f),
                                     shape = RoundedCornerShape(12.dp),
                                     colors = ButtonDefaults.buttonColors(
@@ -576,47 +560,6 @@ private fun MeChiScreen(
                                     )
                                     Spacer(Modifier.width(6.dp))
                                     Text("MP3", fontWeight = FontWeight.SemiBold)
-                                    Spacer(Modifier.width(4.dp))
-                                    Icon(
-                                        imageVector = if (mp3Open) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-
-                            AnimatedVisibility(visible = state.expandedFormat != null) {
-                                Surface(
-                                    color = Color(0xFF0E1118),
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.dp, Color(0xFF262D3D)),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column {
-                                        if (state.expandedFormat == DownloadFormat.MPEG4) {
-                                            VideoQuality.entries.forEachIndexed { idx, q ->
-                                                QualityOptionRow(
-                                                    label = q.label,
-                                                    accentColor = MaterialTheme.colorScheme.primary,
-                                                    onClick = { onSelectVideoQuality(q) }
-                                                )
-                                                if (idx < VideoQuality.entries.lastIndex) {
-                                                    HorizontalDivider(color = Color(0xFF1F2533))
-                                                }
-                                            }
-                                        } else if (state.expandedFormat == DownloadFormat.MP3) {
-                                            AudioQuality.entries.forEachIndexed { idx, q ->
-                                                QualityOptionRow(
-                                                    label = q.label,
-                                                    accentColor = MaterialTheme.colorScheme.secondary,
-                                                    onClick = { onSelectAudioQuality(q) }
-                                                )
-                                                if (idx < AudioQuality.entries.lastIndex) {
-                                                    HorizontalDivider(color = Color(0xFF1F2533))
-                                                }
-                                            }
-                                        }
-                                    }
                                 }
                             }
                         }
@@ -794,35 +737,6 @@ private fun MeChiScreen(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun QualityOptionRow(
-    label: String,
-    accentColor: Color,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = Color(0xFFF3F5F8),
-            fontWeight = FontWeight.Medium
-        )
-        Icon(
-            imageVector = Icons.Rounded.Download,
-            contentDescription = null,
-            tint = accentColor,
-            modifier = Modifier.size(18.dp)
-        )
     }
 }
 

@@ -39,7 +39,6 @@ data class MainUiState(
     val inputText: String = "",
     val detectedUrl: ParsedMediaUrl? = null,
     val detectedUrls: List<ParsedMediaUrl> = emptyList(),
-    val expandedFormat: DownloadFormat? = null,
     val preview: MediaPreview? = null,
     val previewBitmap: Bitmap? = null,
     val isLoadingPreview: Boolean = false,
@@ -111,7 +110,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     inputText = clipText,
                     detectedUrl = null,
                     detectedUrls = emptyList(),
-                    expandedFormat = null,
                     preview = null,
                     previewBitmap = null,
                     isLoadingPreview = false,
@@ -136,7 +134,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     inputText = sharedText,
                     detectedUrl = null,
                     detectedUrls = emptyList(),
-                    expandedFormat = null,
                     preview = null,
                     previewBitmap = null,
                     isLoadingPreview = false,
@@ -156,7 +153,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     inputText = rawText,
                     detectedUrl = null,
                     detectedUrls = emptyList(),
-                    expandedFormat = null,
                     preview = null,
                     previewBitmap = null,
                     isLoadingPreview = false,
@@ -180,7 +176,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 inputText = rawText,
                 detectedUrl = primary,
                 detectedUrls = all,
-                expandedFormat = if (urlChanged) null else it.expandedFormat,
                 allowPlaylist = if (urlChanged) false else it.allowPlaylist,
                 preview = if (urlChanged) null else it.preview,
                 previewBitmap = if (urlChanged) null else it.previewBitmap,
@@ -230,20 +225,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(allowPlaylist = allow) }
     }
 
-    fun toggleFormatMenu(format: DownloadFormat) {
-        _uiState.update {
-            it.copy(
-                expandedFormat = if (it.expandedFormat == format) null else format,
-                errorMessage = null
-            )
-        }
-    }
-
-    fun downloadVideo(quality: VideoQuality) {
+    fun downloadVideo(quality: VideoQuality = VideoQuality.BEST_4K) {
         enqueueDetected(DownloadFormat.MPEG4, videoQuality = quality)
     }
 
-    fun downloadAudio(quality: AudioQuality) {
+    fun downloadAudio(quality: AudioQuality = AudioQuality.HIGH_320) {
         enqueueDetected(DownloadFormat.MP3, audioQuality = quality)
     }
 
@@ -262,7 +248,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (urls.isEmpty()) {
             _uiState.update {
                 it.copy(
-                    expandedFormat = null,
                     errorMessage = "Lütfen geçerli bir video veya görsel bağlantısı yapıştırın."
                 )
             }
@@ -288,7 +273,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 inputText = "",
                 detectedUrl = null,
                 detectedUrls = emptyList(),
-                expandedFormat = null,
                 preview = null,
                 previewBitmap = null,
                 isLoadingPreview = false,

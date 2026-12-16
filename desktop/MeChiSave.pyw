@@ -47,19 +47,6 @@ SPLASH_VIDEO_PATH = _resolve_asset("splash_cats.mp4", os.path.join("app", "src",
 ICON_PATH = _resolve_asset("ic_launcher.png", os.path.join("app", "src", "main", "res", "mipmap-xxxhdpi", "ic_launcher.png"))
 HISTORY_FILE = os.path.join(get_output_dir(), ".mechi_history.json")
 
-VIDEO_QUALITIES = [
-    ("En Yüksek (4K'ya kadar)", "best"),
-    ("1080p (Full HD)", "1080"),
-    ("720p (HD)", "720"),
-    ("480p (Hafif)", "480"),
-]
-
-AUDIO_QUALITIES = [
-    ("320 kbps (En Yüksek)", "320"),
-    ("192 kbps (Yüksek)", "192"),
-    ("128 kbps (Standart)", "128"),
-]
-
 
 class PreviewWorker(QThread):
     loaded = Signal(str, str, object, object)  # url, title, dur, thumb_bytes
@@ -337,19 +324,19 @@ class MeChiMainWindow(QMainWindow):
         ar_layout.setContentsMargins(0, 0, 0, 0)
         ar_layout.setSpacing(8)
 
-        self.btn_mp4 = QPushButton("MPEG4 ▾")
+        self.btn_mp4 = QPushButton("MPEG4")
         self.btn_mp4.setCursor(Qt.PointingHandCursor)
         self.btn_mp4.setStyleSheet(
             "QPushButton { background: transparent; color: #25F4EE; border: 1px solid #2A3142; border-radius: 10px; padding: 9px; font-weight: bold; }"
         )
-        self.btn_mp4.clicked.connect(lambda: self._toggle_quality_menu("MPEG4"))
+        self.btn_mp4.clicked.connect(lambda: self._enqueue_detected("MPEG4", "best"))
 
-        self.btn_mp3 = QPushButton("MP3 ▾")
+        self.btn_mp3 = QPushButton("MP3")
         self.btn_mp3.setCursor(Qt.PointingHandCursor)
         self.btn_mp3.setStyleSheet(
             "QPushButton { background-color: #FE2C55; color: #FFFFFF; border-radius: 10px; padding: 9px; font-weight: bold; }"
         )
-        self.btn_mp3.clicked.connect(lambda: self._toggle_quality_menu("MP3"))
+        self.btn_mp3.clicked.connect(lambda: self._enqueue_detected("MP3", "320"))
 
         self.btn_img = QPushButton("Görseli İndir (HD)")
         self.btn_img.setCursor(Qt.PointingHandCursor)
