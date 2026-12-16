@@ -98,6 +98,7 @@ object TikTokDownloader {
 
             return when (format) {
                 DownloadFormat.MPEG4 -> {
+                    var fallbackImage: Pair<File, String>? = null
                     val mp4File = try {
                         downloadStandardVideo(url, tmpDir, onProgress)
                     } catch (ex: Exception) {
@@ -108,21 +109,51 @@ object TikTokDownloader {
                             downloadPhotoModeAsMp4(appContext, photoUrl, tmpDir, onProgress)
                         } else if (isXTwitterUrl(url)) {
                             onProgress(20, "X alternatif yoldan indiriliyor...")
-                            downloadXViaSyndication(appContext, url, tmpDir, wantMp3 = false, onProgress = onProgress)
+                            val (xFile, xMime) = downloadXViaSyndication(appContext, url, tmpDir, wantMp3 = false, onProgress = onProgress)
+                            if (xMime.startsWith("image/")) {
+                                fallbackImage = xFile to xMime
+                                xFile
+                            } else {
+                                xFile
+                            }
                         } else if (shouldRetryAfterUpdate(msg)) {
                             onProgress(10, "Motor güncelleniyor ve tekrar deneniyor...")
                             updateEngine(appContext)
                             tmpDir.listFiles()?.forEach { it.deleteRecursively() }
-                            downloadStandardVideo(url, tmpDir, onProgress)
+                            try {
+                                downloadStandardVideo(url, tmpDir, onProgress)
+                            } catch (retryEx: Exception) {
+                                if (isNoVideoError(retryEx.message.orEmpty())) {
+                                    onProgress(20, "Video bulunamadı, görsel indiriliyor...")
+                                    val imgPair = downloadFreeImage(url, tmpDir, onProgress)
+                                    fallbackImage = imgPair
+                                    imgPair.first
+                                } else {
+                                    throw retryEx
+                                }
+                            }
+                        } else if (isNoVideoError(msg)) {
+                            onProgress(20, "Video bulunamadı, görsel indiriliyor...")
+                            val imgPair = downloadFreeImage(url, tmpDir, onProgress)
+                            fallbackImage = imgPair
+                            imgPair.first
                         } else {
                             throw ex
                         }
                     }
 
-                    onProgress(95, "Galeriye kaydediliyor...")
-                    val saved = saveToMovies(appContext, mp4File)
-                    onProgress(100, "İndirme tamamlandı")
-                    saved
+                    val img = fallbackImage
+                    if (img != null) {
+                        onProgress(95, "Resimlere kaydediliyor...")
+                        val saved = saveToPictures(appContext, img.first, img.second)
+                        onProgress(100, "İndirme tamamlandı")
+                        saved
+                    } else {
+                        onProgress(95, "Galeriye kaydediliyor...")
+                        val saved = saveToMovies(appContext, mp4File)
+                        onProgress(100, "İndirme tamamlandı")
+                        saved
+                    }
                 }
 
                 DownloadFormat.MP3 -> {
@@ -137,7 +168,11 @@ object TikTokDownloader {
                             downloadAudioMp3(photoUrl.replace("/photo/", "/video/"), tmpDir, onProgress)
                         } else if (isXTwitterUrl(url)) {
                             onProgress(20, "X sesi alternatif yoldan alınıyor...")
-                            downloadXViaSyndication(appContext, url, tmpDir, wantMp3 = true, onProgress = onProgress)
+                            val (xFile, xMime) = downloadXViaSyndication(appContext, url, tmpDir, wantMp3 = true, onProgress = onProgress)
+                            if (xMime.startsWith("image/")) {
+                                error("Bu X gönderisinde ses/video yok, yalnızca görsel var (MPEG4 seçip görseli indirebilirsiniz).")
+                            }
+                            xFile
                         } else if (shouldRetryAfterUpdate(msg)) {
                             onProgress(10, "Motor güncelleniyor ve tekrar deneniyor...")
                             updateEngine(appContext)
@@ -173,6 +208,13 @@ object TikTokDownloader {
             msg.contains("older than 90 days", ignoreCase = true)
     }
 
+    private fun isNoVideoError(msg: String): Boolean {
+        return msg.contains("no video", ignoreCase = true) ||
+            msg.contains("there is no video", ignoreCase = true) ||
+            msg.contains("unsupported url", ignoreCase = true) ||
+            msg.contains("no media", ignoreCase = true)
+    }
+
     private fun isXTwitterUrl(url: String): Boolean {
         val lower = url.lowercase()
         return lower.contains("://x.com/") ||
@@ -189,7 +231,7 @@ object TikTokDownloader {
         tmpDir: File,
         wantMp3: Boolean,
         onProgress: (Int, String) -> Unit
-    ): File {
+    ): Pair<File, String> {
         val tweetId = Regex("""/status/(\d+)""").find(url)?.groupValues?.get(1)
             ?: error("X bağlantısında gönderi kimliği (/status/...) bulunamadı.")
 
@@ -200,23 +242,37 @@ object TikTokDownloader {
 
         var bestUrl: String? = null
         var bestBitrate = -1
+        var photoUrl: String? = null
 
         val mediaDetails = root.optJSONArray("mediaDetails")
         if (mediaDetails != null) {
             for (i in 0 until mediaDetails.length()) {
                 val item = mediaDetails.optJSONObject(i) ?: continue
-                val variants = item.optJSONObject("video_info")?.optJSONArray("variants") ?: continue
-                for (j in 0 until variants.length()) {
-                    val v = variants.optJSONObject(j) ?: continue
-                    if (v.optString("content_type") == "video/mp4") {
-                        val br = v.optInt("bitrate", 0)
-                        val vUrl = v.optString("url")
-                        if (vUrl.startsWith("http") && br >= bestBitrate) {
-                            bestBitrate = br
-                            bestUrl = vUrl
+                val variants = item.optJSONObject("video_info")?.optJSONArray("variants")
+                if (variants != null) {
+                    for (j in 0 until variants.length()) {
+                        val v = variants.optJSONObject(j) ?: continue
+                        if (v.optString("content_type") == "video/mp4") {
+                            val br = v.optInt("bitrate", 0)
+                            val vUrl = v.optString("url")
+                            if (vUrl.startsWith("http") && br >= bestBitrate) {
+                                bestBitrate = br
+                                bestUrl = vUrl
+                            }
                         }
                     }
+                } else if (photoUrl == null && item.optString("type") == "photo") {
+                    val pUrl = item.optString("media_url_https")
+                    if (pUrl.startsWith("http")) photoUrl = "$pUrl?name=orig"
                 }
+            }
+        }
+
+        if (photoUrl == null) {
+            val photos = root.optJSONArray("photos")
+            if (photos != null && photos.length() > 0) {
+                val pUrl = photos.optJSONObject(0)?.optString("url").orEmpty()
+                if (pUrl.startsWith("http")) photoUrl = pUrl
             }
         }
 
@@ -236,14 +292,22 @@ object TikTokDownloader {
             }
         }
 
+        if (bestUrl == null && photoUrl != null) {
+            onProgress(55, "X görseli indiriliyor...")
+            val imgFile = File(tmpDir, "x_$tweetId.jpg")
+            val ctype = downloadUrlToFile(photoUrl, imgFile, referer = "https://x.com/")
+            val (_, mime) = detectImageType(photoUrl, ctype)
+            return imgFile to mime
+        }
+
         val mp4Url = bestUrl
-            ?: error("Bu X gönderisinden video alınamadı (giriş gerektiren veya hassas içerik olabilir).")
+            ?: error("Bu X gönderisinden medya alınamadı (giriş gerektiren veya hassas içerik olabilir).")
 
         onProgress(55, "X videosu indiriliyor...")
         val mp4File = File(tmpDir, "x_$tweetId.mp4")
         downloadUrlToFile(mp4Url, mp4File, referer = "https://x.com/")
 
-        if (!wantMp3) return mp4File
+        if (!wantMp3) return mp4File to "video/mp4"
 
         onProgress(78, "MP3 ses çıkarılıyor...")
         val mp3File = File(tmpDir, "x_$tweetId.mp3")
@@ -269,7 +333,7 @@ object TikTokDownloader {
         if (exitCode != 0 || !mp3File.exists() || mp3File.length() == 0L) {
             error("MP3 dönüştürme hatası (kod $exitCode): ${ffOutput.takeLast(300)}")
         }
-        return mp3File
+        return mp3File to "audio/mpeg"
     }
 
     private fun downloadFreeImage(

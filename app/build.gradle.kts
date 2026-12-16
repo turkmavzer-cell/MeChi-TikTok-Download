@@ -23,8 +23,8 @@ android {
         applicationId = "com.mechi.tiktokdownload"
         minSdk = 24
         targetSdk = 35
-        versionCode = if (ciRunNumber != null) 10 + ciRunNumber else 7
-        versionName = "1.2.1"
+        versionCode = if (ciRunNumber != null) 10 + ciRunNumber else 8
+        versionName = "1.2.2"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

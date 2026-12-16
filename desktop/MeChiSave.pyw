@@ -24,8 +24,15 @@ from mechi_engine import ParsedMediaUrl, download_media, extract_media_url, get_
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.dirname(BASE_DIR)
-SPLASH_VIDEO_PATH = os.path.join(REPO_DIR, "app", "src", "main", "res", "raw", "splash_cats.mp4")
-ICON_PATH = os.path.join(REPO_DIR, "app", "src", "main", "res", "mipmap-xxxhdpi", "ic_launcher.png")
+
+def _resolve_asset(local_name: str, repo_rel: str) -> str:
+    local_path = os.path.join(BASE_DIR, "assets", local_name)
+    if os.path.exists(local_path):
+        return local_path
+    return os.path.join(REPO_DIR, repo_rel)
+
+SPLASH_VIDEO_PATH = _resolve_asset("splash_cats.mp4", os.path.join("app", "src", "main", "res", "raw", "splash_cats.mp4"))
+ICON_PATH = _resolve_asset("ic_launcher.png", os.path.join("app", "src", "main", "res", "mipmap-xxxhdpi", "ic_launcher.png"))
 
 
 class DownloadWorker(QThread):

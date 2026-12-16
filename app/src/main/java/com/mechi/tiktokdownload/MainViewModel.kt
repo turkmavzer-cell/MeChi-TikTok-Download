@@ -203,10 +203,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     sizeBytes = result.sizeBytes,
                     mimeType = result.mimeType
                 )
-                val folder = when (format) {
-                    DownloadFormat.MPEG4 -> "Movies/MeChiSave"
-                    DownloadFormat.MP3 -> "Music/MeChiSave"
-                    DownloadFormat.IMAGE -> "Pictures/MeChiSave"
+                val folder = when {
+                    result.mimeType.startsWith("image/") -> "Pictures/MeChiSave"
+                    result.mimeType.startsWith("audio/") -> "Music/MeChiSave"
+                    else -> "Movies/MeChiSave"
                 }
                 lastPromptedUrl = null
                 _uiState.update {

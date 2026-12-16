@@ -179,7 +179,7 @@ def _resolve_high_res_image(page_url: str, html: str) -> Optional[str]:
 
 def _download_x_syndication(
     url: str, tmp_dir: str, want_mp3: bool, ffmpeg_exe: str, progress_cb: Callable[[int, str], None]
-) -> str:
+) -> tuple[str, str]:
     m = re.search(r"/status/(\d+)", url)
     if not m:
         raise RuntimeError("X bağlantısında gönderi kimliği (/status/...) bulunamadı.")
@@ -190,14 +190,25 @@ def _download_x_syndication(
 
     best_url = None
     best_br = -1
+    photo_url = None
     for item in root.get("mediaDetails", []) or []:
         variants = (item.get("video_info") or {}).get("variants") or []
-        for v in variants:
-            if v.get("content_type") == "video/mp4" and str(v.get("url", "")).startswith("http"):
-                br = int(v.get("bitrate", 0) or 0)
-                if br >= best_br:
-                    best_br = br
-                    best_url = v["url"]
+        if variants:
+            for v in variants:
+                if v.get("content_type") == "video/mp4" and str(v.get("url", "")).startswith("http"):
+                    br = int(v.get("bitrate", 0) or 0)
+                    if br >= best_br:
+                        best_br = br
+                        best_url = v["url"]
+        elif not photo_url and item.get("type") == "photo":
+            pu = str(item.get("media_url_https", ""))
+            if pu.startswith("http"):
+                photo_url = f"{pu}?name=orig"
+
+    if not photo_url:
+        photos = root.get("photos") or []
+        if photos and str(photos[0].get("url", "")).startswith("http"):
+            photo_url = photos[0]["url"]
 
     if not best_url:
         for v in (root.get("video") or {}).get("variants") or []:
@@ -206,14 +217,22 @@ def _download_x_syndication(
                 best_url = src
                 break
 
+    if not best_url and photo_url:
+        if want_mp3:
+            raise RuntimeError("Bu X gönderisinde ses/video yok, yalnızca görsel var.")
+        progress_cb(55, "X görseli indiriliyor...")
+        img_path = os.path.join(tmp_dir, f"x_{tweet_id}.jpg")
+        _download_file(photo_url, img_path, referer="https://x.com/")
+        return img_path, "IMG"
+
     if not best_url:
-        raise RuntimeError("Bu X gönderisinden video alınamadı (giriş gerektiren veya hassas içerik olabilir).")
+        raise RuntimeError("Bu X gönderisinden medya alınamadı (giriş gerektiren veya hassas içerik olabilir).")
 
     progress_cb(55, "X videosu indiriliyor...")
     mp4_path = os.path.join(tmp_dir, f"x_{tweet_id}.mp4")
     _download_file(best_url, mp4_path, referer="https://x.com/")
     if not want_mp3:
-        return mp4_path
+        return mp4_path, "MP4"
 
     progress_cb(78, "MP3 ses çıkarılıyor...")
     mp3_path = os.path.join(tmp_dir, f"x_{tweet_id}.mp3")
@@ -223,7 +242,7 @@ def _download_x_syndication(
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    return mp3_path
+    return mp3_path, "MP3"
 
 
 def _download_tiktok_photo_mode(
@@ -400,7 +419,25 @@ def download_media(url: str, fmt: str, progress_cb: Callable[[int, str], None]) 
             if photo_url and ("Unsupported URL" in msg or "/photo/" in photo_url):
                 src_file = _download_tiktok_photo_mode(photo_url, tmp_dir, want_mp3, ffmpeg_exe, progress_cb)
             elif _is_x_url(url):
-                src_file = _download_x_syndication(url, tmp_dir, want_mp3, ffmpeg_exe, progress_cb)
+                src_file, x_tag = _download_x_syndication(url, tmp_dir, want_mp3, ffmpeg_exe, progress_cb)
+                if x_tag == "IMG":
+                    dest = _unique_dest_path(out_dir, os.path.basename(src_file))
+                    shutil.copy2(src_file, dest)
+                    progress_cb(100, "İndirme tamamlandı")
+                    return dest, os.path.getsize(dest), "IMG"
+            elif not want_mp3 and any(k in msg.lower() for k in ("no video", "there is no video", "unsupported url", "no media")):
+                progress_cb(20, "Video bulunamadı, görsel indiriliyor...")
+                html = _fetch_text(url)
+                img_url = _resolve_high_res_image(url, html)
+                if not img_url:
+                    raise
+                tmp_raw = os.path.join(tmp_dir, "dl_img")
+                ctype = _download_file(img_url, tmp_raw, referer=url)
+                ext = "png" if ("png" in ctype.lower() or ".png" in img_url.lower()) else ("webp" if ("webp" in ctype.lower() or ".webp" in img_url.lower()) else "jpg")
+                dest = _unique_dest_path(out_dir, f"mechi_img.{ext}")
+                shutil.copy2(tmp_raw, dest)
+                progress_cb(100, "İndirme tamamlandı")
+                return dest, os.path.getsize(dest), "IMG"
             else:
                 raise
 
