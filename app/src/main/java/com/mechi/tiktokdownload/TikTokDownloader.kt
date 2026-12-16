@@ -26,6 +26,19 @@ enum class DownloadFormat {
     IMAGE
 }
 
+enum class VideoQuality(val label: String, val formatSelector: String) {
+    BEST_4K("En Yüksek (4K'ya kadar)", "bv*+ba/b"),
+    FHD_1080("1080p (Full HD)", "bv*[height<=1080]+ba/b[height<=1080]/bv*+ba/b"),
+    HD_720("720p (HD)", "bv*[height<=720]+ba/b[height<=720]/bv*+ba/b"),
+    SD_480("480p (Hafif)", "bv*[height<=480]+ba/b[height<=480]/bv*+ba/b")
+}
+
+enum class AudioQuality(val label: String, val ytDlpQuality: String, val ffmpegBitrate: String) {
+    HIGH_320("320 kbps (En Yüksek)", "320K", "320k"),
+    MEDIUM_192("192 kbps (Yüksek)", "192K", "192k"),
+    STANDARD_128("128 kbps (Standart)", "128K", "128k")
+}
+
 data class DownloadResult(
     val uri: Uri,
     val fileName: String,
@@ -87,6 +100,8 @@ object TikTokDownloader {
         context: Context,
         url: String,
         format: DownloadFormat,
+        videoQuality: VideoQuality = VideoQuality.BEST_4K,
+        audioQuality: AudioQuality = AudioQuality.HIGH_320,
         onProgress: (progressPercent: Int, statusText: String) -> Unit
     ): DownloadResult {
         ensureInitialized(context)
@@ -100,7 +115,7 @@ object TikTokDownloader {
                 DownloadFormat.MPEG4 -> {
                     var fallbackImage: Pair<File, String>? = null
                     val mp4File = try {
-                        downloadStandardVideo(url, tmpDir, onProgress)
+                        downloadStandardVideo(url, tmpDir, videoQuality, onProgress)
                     } catch (ex: Exception) {
                         val msg = ex.message.orEmpty()
                         val photoUrl = extractPhotoUrlFromError(msg) ?: url.takeIf { it.contains("/photo/") }
@@ -109,7 +124,7 @@ object TikTokDownloader {
                             downloadPhotoModeAsMp4(appContext, photoUrl, tmpDir, onProgress)
                         } else if (isXTwitterUrl(url)) {
                             onProgress(20, "X alternatif yoldan indiriliyor...")
-                            val (xFile, xMime) = downloadXViaSyndication(appContext, url, tmpDir, wantMp3 = false, onProgress = onProgress)
+                            val (xFile, xMime) = downloadXViaSyndication(appContext, url, tmpDir, wantMp3 = false, audioBitrate = audioQuality.ffmpegBitrate, onProgress = onProgress)
                             if (xMime.startsWith("image/")) {
                                 fallbackImage = xFile to xMime
                                 xFile
@@ -121,7 +136,7 @@ object TikTokDownloader {
                             updateEngine(appContext)
                             tmpDir.listFiles()?.forEach { it.deleteRecursively() }
                             try {
-                                downloadStandardVideo(url, tmpDir, onProgress)
+                                downloadStandardVideo(url, tmpDir, videoQuality, onProgress)
                             } catch (retryEx: Exception) {
                                 if (isNoVideoError(retryEx.message.orEmpty())) {
                                     onProgress(20, "Video bulunamadı, görsel indiriliyor...")
@@ -159,16 +174,16 @@ object TikTokDownloader {
                 DownloadFormat.MP3 -> {
                     val mp3File = try {
                         val normalizedUrl = if (url.contains("/photo/")) url.replace("/photo/", "/video/") else url
-                        downloadAudioMp3(normalizedUrl, tmpDir, onProgress)
+                        downloadAudioMp3(normalizedUrl, tmpDir, audioQuality, onProgress)
                     } catch (ex: Exception) {
                         val msg = ex.message.orEmpty()
                         val photoUrl = extractPhotoUrlFromError(msg)
                         if (photoUrl != null && msg.contains("Unsupported URL", ignoreCase = true)) {
                             tmpDir.listFiles()?.forEach { it.deleteRecursively() }
-                            downloadAudioMp3(photoUrl.replace("/photo/", "/video/"), tmpDir, onProgress)
+                            downloadAudioMp3(photoUrl.replace("/photo/", "/video/"), tmpDir, audioQuality, onProgress)
                         } else if (isXTwitterUrl(url)) {
                             onProgress(20, "X sesi alternatif yoldan alınıyor...")
-                            val (xFile, xMime) = downloadXViaSyndication(appContext, url, tmpDir, wantMp3 = true, onProgress = onProgress)
+                            val (xFile, xMime) = downloadXViaSyndication(appContext, url, tmpDir, wantMp3 = true, audioBitrate = audioQuality.ffmpegBitrate, onProgress = onProgress)
                             if (xMime.startsWith("image/")) {
                                 error("Bu X gönderisinde ses/video yok, yalnızca görsel var (MPEG4 seçip görseli indirebilirsiniz).")
                             }
@@ -178,7 +193,7 @@ object TikTokDownloader {
                             updateEngine(appContext)
                             tmpDir.listFiles()?.forEach { it.deleteRecursively() }
                             val normalizedUrl = if (url.contains("/photo/")) url.replace("/photo/", "/video/") else url
-                            downloadAudioMp3(normalizedUrl, tmpDir, onProgress)
+                            downloadAudioMp3(normalizedUrl, tmpDir, audioQuality, onProgress)
                         } else {
                             throw ex
                         }
@@ -230,6 +245,7 @@ object TikTokDownloader {
         url: String,
         tmpDir: File,
         wantMp3: Boolean,
+        audioBitrate: String,
         onProgress: (Int, String) -> Unit
     ): Pair<File, String> {
         val tweetId = Regex("""/status/(\d+)""").find(url)?.groupValues?.get(1)
@@ -321,7 +337,7 @@ object TikTokDownloader {
             "-i", mp4File.absolutePath,
             "-vn",
             "-c:a", "libmp3lame",
-            "-q:a", "2",
+            "-b:a", audioBitrate,
             mp3File.absolutePath
         ).apply {
             environment()["LD_LIBRARY_PATH"] = context.applicationInfo.nativeLibraryDir
@@ -447,13 +463,14 @@ object TikTokDownloader {
     private fun downloadStandardVideo(
         url: String,
         tmpDir: File,
+        videoQuality: VideoQuality,
         onProgress: (Int, String) -> Unit
     ): File {
         val request = YoutubeDLRequest(url).apply {
             addOption("--no-update")
             addOption("--no-playlist")
             addOption("--restrict-filenames")
-            addOption("-f", "bv*+ba/b[ext=mp4]/b")
+            addOption("-f", videoQuality.formatSelector)
             addOption("--merge-output-format", "mp4")
             addOption("-o", File(tmpDir, "%(title).50s_%(id)s.%(ext)s").absolutePath)
         }
@@ -473,6 +490,7 @@ object TikTokDownloader {
     private fun downloadAudioMp3(
         url: String,
         tmpDir: File,
+        audioQuality: AudioQuality,
         onProgress: (Int, String) -> Unit
     ): File {
         val request = YoutubeDLRequest(url).apply {
@@ -481,7 +499,7 @@ object TikTokDownloader {
             addOption("--restrict-filenames")
             addOption("-x")
             addOption("--audio-format", "mp3")
-            addOption("--audio-quality", "0")
+            addOption("--audio-quality", audioQuality.ytDlpQuality)
             addOption("-o", File(tmpDir, "%(title).50s_%(id)s.%(ext)s").absolutePath)
         }
 

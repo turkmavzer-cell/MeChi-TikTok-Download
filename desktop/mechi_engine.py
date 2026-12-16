@@ -178,7 +178,7 @@ def _resolve_high_res_image(page_url: str, html: str) -> Optional[str]:
 
 
 def _download_x_syndication(
-    url: str, tmp_dir: str, want_mp3: bool, ffmpeg_exe: str, progress_cb: Callable[[int, str], None]
+    url: str, tmp_dir: str, want_mp3: bool, ffmpeg_exe: str, progress_cb: Callable[[int, str], None], audio_bitrate: str = "320k"
 ) -> tuple[str, str]:
     m = re.search(r"/status/(\d+)", url)
     if not m:
@@ -237,7 +237,7 @@ def _download_x_syndication(
     progress_cb(78, "MP3 ses çıkarılıyor...")
     mp3_path = os.path.join(tmp_dir, f"x_{tweet_id}.mp3")
     subprocess.run(
-        [ffmpeg_exe, "-y", "-i", mp4_path, "-vn", "-c:a", "libmp3lame", "-q:a", "2", mp3_path],
+        [ffmpeg_exe, "-y", "-i", mp4_path, "-vn", "-c:a", "libmp3lame", "-b:a", audio_bitrate, mp3_path],
         check=True,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -354,7 +354,17 @@ def _download_tiktok_photo_mode(
     return out_mp4
 
 
-def download_media(url: str, fmt: str, progress_cb: Callable[[int, str], None]) -> tuple[str, int, str]:
+VIDEO_QUALITY_MAP = {
+    "best": "bv*+ba/b",
+    "1080": "bv*[height<=1080]+ba/b[height<=1080]/bv*+ba/b",
+    "720": "bv*[height<=720]+ba/b[height<=720]/bv*+ba/b",
+    "480": "bv*[height<=480]+ba/b[height<=480]/bv*+ba/b",
+}
+
+
+def download_media(
+    url: str, fmt: str, progress_cb: Callable[[int, str], None], quality: str = "best"
+) -> tuple[str, int, str]:
     ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
     out_dir = get_output_dir()
 
@@ -400,12 +410,13 @@ def download_media(url: str, fmt: str, progress_cb: Callable[[int, str], None]) 
             "progress_hooks": [_hook],
         }
         if want_mp3:
+            audio_q = quality if quality in ("320", "192", "128") else "320"
             ydl_opts["format"] = "ba/b"
             ydl_opts["postprocessors"] = [
-                {"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "0"}
+                {"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": audio_q}
             ]
         else:
-            ydl_opts["format"] = "bv*+ba/b[ext=mp4]/b"
+            ydl_opts["format"] = VIDEO_QUALITY_MAP.get(quality, "bv*+ba/b")
             ydl_opts["merge_output_format"] = "mp4"
 
         try:
@@ -419,7 +430,8 @@ def download_media(url: str, fmt: str, progress_cb: Callable[[int, str], None]) 
             if photo_url and ("Unsupported URL" in msg or "/photo/" in photo_url):
                 src_file = _download_tiktok_photo_mode(photo_url, tmp_dir, want_mp3, ffmpeg_exe, progress_cb)
             elif _is_x_url(url):
-                src_file, x_tag = _download_x_syndication(url, tmp_dir, want_mp3, ffmpeg_exe, progress_cb)
+                audio_br = f"{quality}k" if quality in ("320", "192", "128") else "320k"
+                src_file, x_tag = _download_x_syndication(url, tmp_dir, want_mp3, ffmpeg_exe, progress_cb, audio_br)
                 if x_tag == "IMG":
                     dest = _unique_dest_path(out_dir, os.path.basename(src_file))
                     shutil.copy2(src_file, dest)

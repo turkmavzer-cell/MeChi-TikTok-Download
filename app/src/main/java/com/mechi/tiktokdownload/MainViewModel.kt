@@ -23,7 +23,7 @@ data class DownloadedItem(
 data class MainUiState(
     val inputText: String = "",
     val detectedUrl: ParsedMediaUrl? = null,
-    val showFormatDialog: Boolean = false,
+    val expandedFormat: DownloadFormat? = null,
     val isEngineReady: Boolean = false,
     val isDownloading: Boolean = false,
     val isUpdatingEngine: Boolean = false,
@@ -37,8 +37,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
-
-    private var lastPromptedUrl: String? = null
 
     private val initJob: Job = viewModelScope.launch(Dispatchers.IO) {
         try {
@@ -75,28 +73,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun onTextChanged(newText: String) {
         val detected = TikTokUrlParser.extractMediaUrl(newText)
         if (detected == null) {
-            lastPromptedUrl = null
             _uiState.update {
                 it.copy(
                     inputText = newText,
                     detectedUrl = null,
-                    showFormatDialog = false,
+                    expandedFormat = null,
                     errorMessage = null
                 )
             }
             return
         }
 
-        val shouldPrompt = !_uiState.value.isDownloading && detected.url != lastPromptedUrl
-        if (shouldPrompt) {
-            lastPromptedUrl = detected.url
-        }
         _uiState.update {
             it.copy(
                 inputText = newText,
                 detectedUrl = detected,
-                showFormatDialog = if (shouldPrompt) true else it.showFormatDialog,
-                statusText = if (shouldPrompt) "${detected.platformName} bağlantısı algılandı." else it.statusText,
+                expandedFormat = if (it.detectedUrl?.url != detected.url) null else it.expandedFormat,
+                statusText = "${detected.platformName} bağlantısı algılandı. Format seçin.",
                 errorMessage = null
             )
         }
@@ -105,24 +98,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun onPasteText(clipText: String) {
         val detected = TikTokUrlParser.extractMediaUrl(clipText)
         if (detected == null) {
-            lastPromptedUrl = null
             _uiState.update {
                 it.copy(
                     inputText = clipText,
                     detectedUrl = null,
-                    showFormatDialog = false,
+                    expandedFormat = null,
                     errorMessage = "Panoda geçerli bir bağlantı bulunamadı."
                 )
             }
             return
         }
-        lastPromptedUrl = detected.url
         _uiState.update {
             it.copy(
                 inputText = detected.url,
                 detectedUrl = detected,
-                showFormatDialog = !_uiState.value.isDownloading,
-                statusText = "${detected.platformName} bağlantısı algılandı.",
+                expandedFormat = null,
+                statusText = "${detected.platformName} bağlantısı algılandı. Format seçin.",
                 errorMessage = null
             )
         }
@@ -131,13 +122,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun onSharedText(sharedText: String) {
         val detected = TikTokUrlParser.extractMediaUrl(sharedText)
         if (detected != null) {
-            lastPromptedUrl = detected.url
             _uiState.update {
                 it.copy(
                     inputText = detected.url,
                     detectedUrl = detected,
-                    showFormatDialog = !_uiState.value.isDownloading,
-                    statusText = "${detected.platformName} bağlantısı algılandı.",
+                    expandedFormat = null,
+                    statusText = "${detected.platformName} bağlantısı algılandı. Format seçin.",
                     errorMessage = null
                 )
             }
@@ -146,39 +136,63 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     inputText = sharedText,
                     detectedUrl = null,
-                    showFormatDialog = false,
+                    expandedFormat = null,
                     errorMessage = "Paylaşılan metinde geçerli bir bağlantı bulunamadı."
                 )
             }
         }
     }
 
-    fun dismissFormatDialog() {
-        _uiState.update { it.copy(showFormatDialog = false) }
+    fun toggleFormatMenu(format: DownloadFormat) {
+        _uiState.update {
+            it.copy(
+                expandedFormat = if (it.expandedFormat == format) null else format,
+                errorMessage = null
+            )
+        }
     }
 
-    fun downloadSelectedFormat(format: DownloadFormat) {
+    fun downloadVideo(quality: VideoQuality) {
+        val url = resolveActiveUrl() ?: return
+        startDownload(url, DownloadFormat.MPEG4, videoQuality = quality)
+    }
+
+    fun downloadAudio(quality: AudioQuality) {
+        val url = resolveActiveUrl() ?: return
+        startDownload(url, DownloadFormat.MP3, audioQuality = quality)
+    }
+
+    fun downloadImage() {
+        val url = resolveActiveUrl() ?: return
+        startDownload(url, DownloadFormat.IMAGE)
+    }
+
+    private fun resolveActiveUrl(): String? {
         val url = _uiState.value.detectedUrl?.url
             ?: TikTokUrlParser.extractMediaUrl(_uiState.value.inputText)?.url
         if (url == null) {
             _uiState.update {
                 it.copy(
-                    showFormatDialog = false,
+                    expandedFormat = null,
                     errorMessage = "Lütfen geçerli bir video veya görsel bağlantısı yapıştırın."
                 )
             }
-            return
+            return null
         }
-        _uiState.update { it.copy(showFormatDialog = false) }
-        if (!_uiState.value.isDownloading) {
-            startDownload(url, format)
-        }
+        return url
     }
 
-    private fun startDownload(url: String, format: DownloadFormat) {
+    private fun startDownload(
+        url: String,
+        format: DownloadFormat,
+        videoQuality: VideoQuality = VideoQuality.BEST_4K,
+        audioQuality: AudioQuality = AudioQuality.HIGH_320
+    ) {
+        if (_uiState.value.isDownloading) return
         viewModelScope.launch(Dispatchers.IO) {
             _uiState.update {
                 it.copy(
+                    expandedFormat = null,
                     isDownloading = true,
                     progress = 0.05f,
                     statusText = if (initJob.isActive) "Motor hazırlanıyor..." else "Başlatılıyor...",
@@ -189,7 +203,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 initJob.join()
             }
             try {
-                val result = TikTokDownloader.download(getApplication(), url, format) { pct, msg ->
+                val result = TikTokDownloader.download(
+                    context = getApplication(),
+                    url = url,
+                    format = format,
+                    videoQuality = videoQuality,
+                    audioQuality = audioQuality
+                ) { pct, msg ->
                     _uiState.update {
                         it.copy(
                             progress = (pct / 100f).coerceIn(0f, 1f),
@@ -208,11 +228,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     result.mimeType.startsWith("audio/") -> "Music/MeChiSave"
                     else -> "Movies/MeChiSave"
                 }
-                lastPromptedUrl = null
                 _uiState.update {
                     it.copy(
                         inputText = "",
                         detectedUrl = null,
+                        expandedFormat = null,
                         isEngineReady = true,
                         isDownloading = false,
                         progress = 1f,

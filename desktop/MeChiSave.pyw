@@ -2,10 +2,9 @@ import os
 import sys
 import cv2
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QIcon, QImage, QLinearGradient, QPainter, QPixmap
+from PySide6.QtGui import QColor, QFont, QIcon, QImage, QLinearGradient, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
-    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -25,14 +24,29 @@ from mechi_engine import ParsedMediaUrl, download_media, extract_media_url, get_
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.dirname(BASE_DIR)
 
+
 def _resolve_asset(local_name: str, repo_rel: str) -> str:
     local_path = os.path.join(BASE_DIR, "assets", local_name)
     if os.path.exists(local_path):
         return local_path
     return os.path.join(REPO_DIR, repo_rel)
 
+
 SPLASH_VIDEO_PATH = _resolve_asset("splash_cats.mp4", os.path.join("app", "src", "main", "res", "raw", "splash_cats.mp4"))
 ICON_PATH = _resolve_asset("ic_launcher.png", os.path.join("app", "src", "main", "res", "mipmap-xxxhdpi", "ic_launcher.png"))
+
+VIDEO_QUALITIES = [
+    ("En Yüksek (4K'ya kadar)", "best"),
+    ("1080p (Full HD)", "1080"),
+    ("720p (HD)", "720"),
+    ("480p (Hafif)", "480"),
+]
+
+AUDIO_QUALITIES = [
+    ("320 kbps (En Yüksek)", "320"),
+    ("192 kbps (Yüksek)", "192"),
+    ("128 kbps (Standart)", "128"),
+]
 
 
 class DownloadWorker(QThread):
@@ -40,15 +54,16 @@ class DownloadWorker(QThread):
     finished_ok = Signal(str, int, str)
     failed = Signal(str)
 
-    def __init__(self, url: str, fmt: str):
+    def __init__(self, url: str, fmt: str, quality: str = "best"):
         super().__init__()
         self.url = url
         self.fmt = fmt
+        self.quality = quality
 
     def run(self):
         try:
             path, size_bytes, tag = download_media(
-                self.url, self.fmt, lambda p, msg: self.progress.emit(p, msg)
+                self.url, self.fmt, lambda p, msg: self.progress.emit(p, msg), quality=self.quality
             )
             self.finished_ok.emit(path, size_bytes, tag)
         except Exception as exc:
@@ -81,8 +96,6 @@ class GradientBrandLabel(QWidget):
         grad.setColorAt(0.0, QColor("#25F4EE"))
         grad.setColorAt(0.5, QColor("#8C7BFF"))
         grad.setColorAt(1.0, QColor("#FE2C55"))
-        painter.setPen(grad.stops()[0][1])
-        from PySide6.QtGui import QPen
         painter.setPen(QPen(grad, 1))
         painter.drawText(x2, baseline_y, t2)
 
@@ -143,76 +156,6 @@ class SplashWidget(QWidget):
         self._finish()
 
 
-class FormatDialog(QDialog):
-    def __init__(self, parsed: ParsedMediaUrl, parent=None):
-        super().__init__(parent)
-        self.selected_format = None
-        self.setWindowTitle("Format Seç")
-        self.setModal(True)
-        self.setFixedWidth(330)
-        self.setStyleSheet(
-            """
-            QDialog { background-color: #141821; border: 1px solid #2A3142; border-radius: 14px; }
-            QLabel { color: #F3F5F8; }
-            """
-        )
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 18, 18, 18)
-        layout.setSpacing(12)
-
-        is_img = parsed.kind == "FREE_IMAGE"
-        title = QLabel("Görsel indirilsin mi?" if is_img else "Nasıl indirilsin?")
-        title.setStyleSheet("font-size: 16px; font-weight: bold;")
-        layout.addWidget(title)
-
-        desc = QLabel(
-            f"{parsed.platform_name} görseli en yüksek kalitede indirilecek."
-            if is_img
-            else f"{parsed.platform_name} bağlantısı için format seçin: MPEG4 (Video) veya MP3 (Ses)."
-        )
-        desc.setWordWrap(True)
-        desc.setStyleSheet("color: #B8C0D0; font-size: 13px;")
-        layout.addWidget(desc)
-
-        row = QHBoxLayout()
-        row.setSpacing(10)
-
-        if is_img:
-            btn_cancel = QPushButton("Vazgeç")
-            btn_cancel.setStyleSheet(
-                "QPushButton { background: transparent; color: #9EA7B8; padding: 10px; border-radius: 10px; font-weight: bold; }"
-            )
-            btn_cancel.clicked.connect(self.reject)
-            row.addWidget(btn_cancel)
-
-            btn_img = QPushButton("Görseli İndir (HD)")
-            btn_img.setStyleSheet(
-                "QPushButton { background-color: #25F4EE; color: #0B0D12; padding: 10px 14px; border-radius: 10px; font-weight: bold; }"
-            )
-            btn_img.clicked.connect(lambda: self._choose("IMAGE"))
-            row.addWidget(btn_img)
-        else:
-            btn_mp3 = QPushButton("MP3")
-            btn_mp3.setStyleSheet(
-                "QPushButton { background-color: #FE2C55; color: #FFFFFF; padding: 10px; border-radius: 10px; font-weight: bold; }"
-            )
-            btn_mp3.clicked.connect(lambda: self._choose("MP3"))
-            row.addWidget(btn_mp3)
-
-            btn_mp4 = QPushButton("MPEG4")
-            btn_mp4.setStyleSheet(
-                "QPushButton { background-color: #25F4EE; color: #0B0D12; padding: 10px; border-radius: 10px; font-weight: bold; }"
-            )
-            btn_mp4.clicked.connect(lambda: self._choose("MPEG4"))
-            row.addWidget(btn_mp4)
-
-        layout.addLayout(row)
-
-    def _choose(self, fmt: str):
-        self.selected_format = fmt
-        self.accept()
-
-
 class MeChiMainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -250,7 +193,7 @@ class MeChiMainWindow(QMainWindow):
         )
 
         self.detected: ParsedMediaUrl | None = None
-        self.last_prompted_url: str | None = None
+        self.expanded_format: str | None = None
         self.worker: DownloadWorker | None = None
 
         root = QWidget()
@@ -271,7 +214,6 @@ class MeChiMainWindow(QMainWindow):
         layout.setContentsMargins(16, 14, 16, 16)
         layout.setSpacing(12)
 
-        # Header
         header = QHBoxLayout()
         title = QLabel("MeChi Save")
         title.setStyleSheet("font-size: 20px; font-weight: bold;")
@@ -287,7 +229,6 @@ class MeChiMainWindow(QMainWindow):
         header.addWidget(btn_folder)
         layout.addLayout(header)
 
-        # Card
         card = QFrame()
         card.setStyleSheet("QFrame { background-color: #141821; border-radius: 16px; }")
         card_layout = QVBoxLayout(card)
@@ -318,35 +259,47 @@ class MeChiMainWindow(QMainWindow):
         self.btn_paste.clicked.connect(self._on_paste_clicked)
         card_layout.addWidget(self.btn_paste)
 
-        # Inline action buttons
         self.action_row = QWidget()
         ar_layout = QHBoxLayout(self.action_row)
         ar_layout.setContentsMargins(0, 0, 0, 0)
         ar_layout.setSpacing(8)
 
-        self.btn_mp4 = QPushButton("MPEG4")
+        self.btn_mp4 = QPushButton("MPEG4 ▾")
+        self.btn_mp4.setCursor(Qt.PointingHandCursor)
         self.btn_mp4.setStyleSheet(
             "QPushButton { background: transparent; color: #25F4EE; border: 1px solid #2A3142; border-radius: 10px; padding: 9px; font-weight: bold; }"
         )
-        self.btn_mp4.clicked.connect(lambda: self._start_download("MPEG4"))
+        self.btn_mp4.clicked.connect(lambda: self._toggle_quality_menu("MPEG4"))
 
-        self.btn_mp3 = QPushButton("MP3")
+        self.btn_mp3 = QPushButton("MP3 ▾")
+        self.btn_mp3.setCursor(Qt.PointingHandCursor)
         self.btn_mp3.setStyleSheet(
             "QPushButton { background-color: #FE2C55; color: #FFFFFF; border-radius: 10px; padding: 9px; font-weight: bold; }"
         )
-        self.btn_mp3.clicked.connect(lambda: self._start_download("MP3"))
+        self.btn_mp3.clicked.connect(lambda: self._toggle_quality_menu("MP3"))
 
         self.btn_img = QPushButton("Görseli İndir (HD)")
+        self.btn_img.setCursor(Qt.PointingHandCursor)
         self.btn_img.setStyleSheet(
             "QPushButton { background: transparent; color: #25F4EE; border: 1px solid #2A3142; border-radius: 10px; padding: 9px; font-weight: bold; }"
         )
-        self.btn_img.clicked.connect(lambda: self._start_download("IMAGE"))
+        self.btn_img.clicked.connect(lambda: self._start_download("IMAGE", "best"))
 
         ar_layout.addWidget(self.btn_mp4)
         ar_layout.addWidget(self.btn_mp3)
         ar_layout.addWidget(self.btn_img)
         self.action_row.setVisible(False)
         card_layout.addWidget(self.action_row)
+
+        self.quality_panel = QFrame()
+        self.quality_panel.setStyleSheet(
+            "QFrame { background-color: #0E1118; border: 1px solid #262D3D; border-radius: 10px; }"
+        )
+        self.quality_layout = QVBoxLayout(self.quality_panel)
+        self.quality_layout.setContentsMargins(6, 6, 6, 6)
+        self.quality_layout.setSpacing(4)
+        self.quality_panel.setVisible(False)
+        card_layout.addWidget(self.quality_panel)
 
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
@@ -383,34 +336,30 @@ class MeChiMainWindow(QMainWindow):
         clip = QApplication.clipboard().text().strip()
         if not clip:
             return
-        self.last_prompted_url = None
+        self.expanded_format = None
+        self.quality_panel.setVisible(False)
         self.url_input.blockSignals(True)
         self.url_input.setText(clip)
         self.url_input.blockSignals(False)
-        self._process_input(clip, force_prompt=True)
+        self._process_input(clip)
 
     def _on_text_changed(self, text: str):
-        self._process_input(text, force_prompt=False)
+        self._process_input(text)
 
-    def _process_input(self, text: str, force_prompt: bool):
+    def _process_input(self, text: str):
         self.error_label.setVisible(False)
         parsed = extract_media_url(text)
         self.detected = parsed
         if not parsed:
-            self.last_prompted_url = None
+            self.expanded_format = None
             self.action_row.setVisible(False)
+            self.quality_panel.setVisible(False)
             return
 
         is_busy = self.worker is not None and self.worker.isRunning()
         self._update_action_buttons(parsed, not is_busy)
-
-        should_prompt = not is_busy and (force_prompt or parsed.url != self.last_prompted_url)
-        if should_prompt:
-            self.last_prompted_url = parsed.url
-            self.status_label.setText(f"{parsed.platform_name} bağlantısı algılandı.")
-            dlg = FormatDialog(parsed, self)
-            if dlg.exec() == QDialog.Accepted and dlg.selected_format:
-                self._start_download(dlg.selected_format)
+        if not is_busy:
+            self.status_label.setText(f"{parsed.platform_name} bağlantısı algılandı. Format seçin.")
 
     def _update_action_buttons(self, parsed: ParsedMediaUrl, visible: bool):
         self.action_row.setVisible(visible)
@@ -418,12 +367,50 @@ class MeChiMainWindow(QMainWindow):
         self.btn_img.setVisible(is_img)
         self.btn_mp4.setVisible(not is_img)
         self.btn_mp3.setVisible(not is_img)
+        if is_img or not visible:
+            self.expanded_format = None
+            self.quality_panel.setVisible(False)
 
-    def _start_download(self, fmt: str):
+    def _toggle_quality_menu(self, fmt: str):
+        if self.expanded_format == fmt:
+            self.expanded_format = None
+            self.quality_panel.setVisible(False)
+            self.btn_mp4.setText("MPEG4 ▾")
+            self.btn_mp3.setText("MP3 ▾")
+            return
+
+        self.expanded_format = fmt
+        self.btn_mp4.setText("MPEG4 ▴" if fmt == "MPEG4" else "MPEG4 ▾")
+        self.btn_mp3.setText("MP3 ▴" if fmt == "MP3" else "MP3 ▾")
+
+        while self.quality_layout.count():
+            child = self.quality_layout.takeAt(0)
+            if child.widget():
+                child.widget().deleteLater()
+
+        options = VIDEO_QUALITIES if fmt == "MPEG4" else AUDIO_QUALITIES
+        accent = "#25F4EE" if fmt == "MPEG4" else "#FE2C55"
+        for label, q_code in options:
+            btn = QPushButton(f"{label}")
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setStyleSheet(
+                f"QPushButton {{ background-color: #141821; color: #F3F5F8; text-align: left; padding: 9px 12px; border-radius: 8px; font-size: 13px; border: 1px solid #1E2433; }}"
+                f"QPushButton:hover {{ border: 1px solid {accent}; color: {accent}; }}"
+            )
+            btn.clicked.connect(lambda _checked=False, f=fmt, q=q_code: self._start_download(f, q))
+            self.quality_layout.addWidget(btn)
+
+        self.quality_panel.setVisible(True)
+
+    def _start_download(self, fmt: str, quality: str):
         if not self.detected:
             return
         if self.worker and self.worker.isRunning():
             return
+        self.expanded_format = None
+        self.quality_panel.setVisible(False)
+        self.btn_mp4.setText("MPEG4 ▾")
+        self.btn_mp3.setText("MP3 ▾")
         self.error_label.setVisible(False)
         self.action_row.setVisible(False)
         self.btn_paste.setEnabled(False)
@@ -431,7 +418,7 @@ class MeChiMainWindow(QMainWindow):
         self.progress_bar.setVisible(True)
         self.status_label.setText("Başlatılıyor...")
 
-        self.worker = DownloadWorker(self.detected.url, fmt)
+        self.worker = DownloadWorker(self.detected.url, fmt, quality=quality)
         self.worker.progress.connect(self._on_progress)
         self.worker.finished_ok.connect(self._on_finished)
         self.worker.failed.connect(self._on_failed)
@@ -445,12 +432,12 @@ class MeChiMainWindow(QMainWindow):
         self.progress_bar.setValue(100)
         self.progress_bar.setVisible(False)
         self.btn_paste.setEnabled(True)
-        self.last_prompted_url = None
         self.detected = None
         self.url_input.blockSignals(True)
         self.url_input.setText("")
         self.url_input.blockSignals(False)
         self.action_row.setVisible(False)
+        self.quality_panel.setVisible(False)
         fname = os.path.basename(path)
         self.status_label.setText(f"Kaydedildi: Downloads/MeChiSave/{fname}")
         self._add_recent_item(path, size_bytes, tag)
