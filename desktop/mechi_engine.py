@@ -131,6 +131,119 @@ def _is_x_url(url: str) -> bool:
     )
 
 
+def _is_instagram_url(url: str) -> bool:
+    return "instagram.com" in url.lower()
+
+
+def _download_instagram_photo_post(
+    url: str,
+    tmp_dir: str,
+    ffmpeg_exe: str,
+    progress_cb: Callable[[int, str], None],
+    cancel_event: Optional[threading.Event] = None,
+) -> list[tuple[str, str]]:
+    progress_cb(25, "Instagram görseli alınıyor...")
+    proc = subprocess.run(
+        ["yt-dlp", "--no-update", "--no-playlist", "--simulate", "--dump-pages", url],
+        capture_output=True,
+        text=True,
+    )
+    out = proc.stdout + "\n" + proc.stderr
+    lines = [l.strip() for l in out.splitlines() if l.strip()]
+
+    img_pat = re.compile(r'"image_versions2"\s*:\s*\{\s*"candidates"\s*:\s*\[\s*\{\s*"url"\s*:\s*"([^"]+)"')
+    audio_pat = re.compile(r'"(?:progressive_download_url|fast_start_progressive_download_url)"\s*:\s*"([^"]+)"')
+
+    image_urls: list[str] = []
+    audio_url: Optional[str] = None
+    for i, l in enumerate(lines):
+        if "Dumping request" in l and i + 1 < len(lines):
+            try:
+                raw = base64.b64decode(lines[i + 1]).decode("utf-8", "ignore")
+            except Exception:
+                continue
+            for m in img_pat.finditer(raw):
+                try:
+                    u = json.loads(f'"{m.group(1)}"')
+                    if u.startswith("http") and u not in image_urls:
+                        image_urls.append(u)
+                except Exception:
+                    continue
+            if not audio_url:
+                am = audio_pat.search(raw)
+                if am:
+                    try:
+                        au = json.loads(f'"{am.group(1)}"')
+                        if au.startswith("http"):
+                            audio_url = au
+                    except Exception:
+                        pass
+
+    if not image_urls:
+        raise RuntimeError("Instagram gönderisinden yüksek çözünürlüklü görsel alınamadı.")
+
+    m_id = re.search(r"/(?:p|reel|tv)/([A-Za-z0-9_-]+)", url)
+    post_id = m_id.group(1) if m_id else "post"
+
+    downloaded_imgs: list[tuple[str, str]] = []
+    for idx, iu in enumerate(image_urls, 1):
+        if cancel_event and cancel_event.is_set():
+            raise DownloadCancelled("İndirme iptal edildi.")
+        progress_cb(35 + int(idx * 35 / len(image_urls)), f"Instagram görseli indiriliyor ({idx}/{len(image_urls)})...")
+        raw_img = os.path.join(tmp_dir, f"ig_{post_id}_{idx}.img")
+        ctype = _download_file(iu, raw_img, referer="https://www.instagram.com/")
+        ext = "png" if ("png" in ctype.lower() or ".png" in iu.lower()) else ("webp" if ("webp" in ctype.lower() or ".webp" in iu.lower()) else "jpg")
+        final_img = os.path.join(tmp_dir, f"ig_{post_id}_{idx}.{ext}")
+        os.replace(raw_img, final_img)
+        downloaded_imgs.append((final_img, "IMG"))
+
+    if audio_url:
+        try:
+            progress_cb(72, "Müzik indiriliyor ve video oluşturuluyor...")
+            audio_path = os.path.join(tmp_dir, f"ig_audio_{post_id}.m4a")
+            _download_file(audio_url, audio_path, referer="https://www.instagram.com/")
+            png_slides = []
+            for idx, (fp, _) in enumerate(downloaded_imgs):
+                png_p = os.path.join(tmp_dir, f"ig_slide_{idx:03d}.png")
+                with Image.open(fp) as im:
+                    im.convert("RGB").save(png_p, "PNG")
+                png_slides.append(png_p)
+            out_mp4 = os.path.join(tmp_dir, f"ig_{post_id}.mp4")
+            if len(png_slides) == 1:
+                cmd = [
+                    ffmpeg_exe, "-y",
+                    "-loop", "1", "-framerate", "1", "-i", png_slides[0],
+                    "-i", audio_path,
+                    "-c:v", "libx264", "-tune", "stillimage", "-pix_fmt", "yuv420p",
+                    "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                    "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart",
+                    out_mp4,
+                ]
+            else:
+                concat_txt = os.path.join(tmp_dir, "ig_slides.txt")
+                with open(concat_txt, "w", encoding="utf-8") as cf:
+                    for _ in range(6):
+                        for s in png_slides:
+                            cf.write(f"file '{s.replace(chr(92), '/')}'\nduration 3\n")
+                    cf.write(f"file '{png_slides[-1].replace(chr(92), '/')}'\n")
+                cmd = [
+                    ffmpeg_exe, "-y",
+                    "-f", "concat", "-safe", "0", "-i", concat_txt,
+                    "-i", audio_path,
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    "-vf", "scale=1080:-2:force_original_aspect_ratio=decrease,pad=1080:ceil(ih/2)*2:(ow-iw)/2:0:black",
+                    "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart",
+                    out_mp4,
+                ]
+            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if os.path.exists(out_mp4) and os.path.getsize(out_mp4) > 0:
+                return [(out_mp4, "MP4")]
+        except Exception:
+            pass
+
+    return downloaded_imgs
+
+
 def _fetch_text(url: str) -> str:
     req = urllib.request.Request(
         url,
@@ -530,6 +643,15 @@ def download_media(
                     saved_x.append((dest, os.path.getsize(dest), x_tag))
                 progress_cb(100, "İndirme tamamlandı")
                 return saved_x
+            elif not want_mp3 and _is_instagram_url(url) and any(k in msg.lower() for k in ("no video", "there is no video", "unsupported url", "no media")):
+                ig_res = _download_instagram_photo_post(url, tmp_dir, ffmpeg_exe, progress_cb, cancel_event)
+                saved_ig: list[tuple[str, int, str]] = []
+                for fpath, ig_tag in ig_res:
+                    dest = _unique_dest_path(out_dir, os.path.basename(fpath))
+                    shutil.copy2(fpath, dest)
+                    saved_ig.append((dest, os.path.getsize(dest), ig_tag))
+                progress_cb(100, "İndirme tamamlandı")
+                return saved_ig
             elif not want_mp3 and any(k in msg.lower() for k in ("no video", "there is no video", "unsupported url", "no media")):
                 progress_cb(20, "Video bulunamadı, görsel indiriliyor...")
                 html = _fetch_text(url)

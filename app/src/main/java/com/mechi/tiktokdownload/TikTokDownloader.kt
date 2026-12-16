@@ -189,13 +189,32 @@ object TikTokDownloader {
                                 downloadStandardVideo(url, tmpDir, videoQuality, processId, allowPlaylist, onProgress)
                             } catch (retryEx: Exception) {
                                 checkCancelled()
-                                if (isNoVideoError(retryEx.message.orEmpty())) {
+                                val rMsg = retryEx.message.orEmpty()
+                                if (isNoVideoError(rMsg) && isInstagramUrl(url)) {
+                                    onProgress(20, "Instagram görseli alınıyor...")
+                                    val igRes = downloadInstagramPhotoPost(appContext, url, tmpDir, processId, onProgress)
+                                    if (igRes.first().second.startsWith("video/")) {
+                                        listOf(igRes.first().first)
+                                    } else {
+                                        fallbackImages = igRes
+                                        emptyList()
+                                    }
+                                } else if (isNoVideoError(rMsg)) {
                                     onProgress(20, "Video bulunamadı, görsel indiriliyor...")
                                     fallbackImages = listOf(downloadFreeImage(url, tmpDir, onProgress))
                                     emptyList()
                                 } else {
                                     throw retryEx
                                 }
+                            }
+                        } else if (isNoVideoError(msg) && isInstagramUrl(url)) {
+                            onProgress(20, "Instagram görseli alınıyor...")
+                            val igRes = downloadInstagramPhotoPost(appContext, url, tmpDir, processId, onProgress)
+                            if (igRes.first().second.startsWith("video/")) {
+                                listOf(igRes.first().first)
+                            } else {
+                                fallbackImages = igRes
+                                emptyList()
                             }
                         } else if (isNoVideoError(msg)) {
                             onProgress(20, "Video bulunamadı, görsel indiriliyor...")
@@ -293,6 +312,157 @@ object TikTokDownloader {
             lower.contains("://twitter.com/") ||
             lower.contains("://www.twitter.com/") ||
             lower.contains("://mobile.twitter.com/")
+    }
+
+    private fun isInstagramUrl(url: String): Boolean {
+        return url.lowercase().contains("instagram.com")
+    }
+
+    private fun unescapeJsonUrl(raw: String): String? {
+        return runCatching {
+            JSONObject("""{"u":"$raw"}""").getString("u")
+        }.getOrNull()?.takeIf { it.startsWith("http") }
+    }
+
+    private fun downloadInstagramPhotoPost(
+        context: Context,
+        url: String,
+        tmpDir: File,
+        processId: String,
+        onProgress: (Int, String) -> Unit
+    ): List<Pair<File, String>> {
+        val dumpRequest = YoutubeDLRequest(url).apply {
+            addOption("--no-update")
+            addOption("--no-playlist")
+            addOption("--simulate")
+            addOption("--dump-pages")
+        }
+        val dumpResponse = synchronized(engineLock) {
+            YoutubeDL.getInstance().execute(dumpRequest, processId, null)
+        }
+        checkCancelled()
+
+        val dumpOutput = dumpResponse.out + "\n" + dumpResponse.err
+        val lines = dumpOutput.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        val imgRegex = Regex(""""image_versions2"\s*:\s*\{\s*"candidates"\s*:\s*\[\s*\{\s*"url"\s*:\s*"([^"]+)"""")
+        val audioRegex = Regex(""""(?:progressive_download_url|fast_start_progressive_download_url)"\s*:\s*"([^"]+)"""")
+
+        val imageUrls = LinkedHashSet<String>()
+        var audioUrl: String? = null
+
+        for (i in lines.indices) {
+            if (lines[i].contains("Dumping request") && i + 1 < lines.size) {
+                val decoded = try {
+                    String(Base64.decode(lines[i + 1], Base64.DEFAULT), Charsets.UTF_8)
+                } catch (_: Exception) {
+                    continue
+                }
+                for (m in imgRegex.findAll(decoded)) {
+                    unescapeJsonUrl(m.groupValues[1])?.let { imageUrls.add(it) }
+                }
+                if (audioUrl == null) {
+                    val am = audioRegex.find(decoded)
+                    if (am != null) {
+                        audioUrl = unescapeJsonUrl(am.groupValues[1])
+                    }
+                }
+            }
+        }
+
+        if (imageUrls.isEmpty()) {
+            error("Instagram gönderisinden yüksek çözünürlüklü görsel alınamadı.")
+        }
+
+        val postId = Regex("""/(?:p|reel|tv)/([A-Za-z0-9_-]+)""").find(url)?.groupValues?.get(1)
+            ?: System.currentTimeMillis().toString()
+
+        val downloadedImages = mutableListOf<Pair<File, String>>()
+        imageUrls.forEachIndexed { idx, imgUrl ->
+            checkCancelled()
+            val pct = 35 + ((idx + 1) * 35 / imageUrls.size)
+            onProgress(pct, "Instagram görseli indiriliyor (${idx + 1}/${imageUrls.size})...")
+            val rawImg = File(tmpDir, "ig_${postId}_${idx + 1}.img")
+            val ctype = downloadUrlToFile(imgUrl, rawImg, referer = "https://www.instagram.com/")
+            val (ext, mime) = detectImageType(imgUrl, ctype)
+            val finalImg = File(tmpDir, "ig_${postId}_${idx + 1}.$ext")
+            rawImg.renameTo(finalImg)
+            downloadedImages.add(finalImg to mime)
+        }
+
+        val foundAudioUrl = audioUrl
+        if (foundAudioUrl != null) {
+            checkCancelled()
+            onProgress(72, "Müzik indiriliyor ve video oluşturuluyor...")
+            val audioFile = File(tmpDir, "ig_audio_$postId.m4a")
+            val audioOk = runCatching {
+                downloadUrlToFile(foundAudioUrl, audioFile, referer = "https://www.instagram.com/")
+            }.isSuccess
+
+            if (audioOk && audioFile.exists() && audioFile.length() > 0L) {
+                val ffmpegBin = File(context.applicationInfo.nativeLibraryDir, "libffmpeg.so")
+                if (ffmpegBin.exists()) {
+                    val pngSlides = downloadedImages.mapIndexed { idx, (f, _) ->
+                        val png = File(tmpDir, "ig_slide_${String.format("%03d", idx)}.png")
+                        val bmp = BitmapFactory.decodeFile(f.absolutePath)
+                        if (bmp != null) {
+                            FileOutputStream(png).use { out -> bmp.compress(Bitmap.CompressFormat.PNG, 100, out) }
+                            bmp.recycle()
+                        }
+                        png
+                    }.filter { it.exists() && it.length() > 0L }
+
+                    if (pngSlides.isNotEmpty()) {
+                        val outputMp4 = File(tmpDir, "ig_${postId}.mp4")
+                        val args = if (pngSlides.size == 1) {
+                            listOf(
+                                ffmpegBin.absolutePath, "-y",
+                                "-loop", "1", "-framerate", "1", "-i", pngSlides.first().absolutePath,
+                                "-i", audioFile.absolutePath,
+                                "-c:v", "libx264", "-tune", "stillimage", "-pix_fmt", "yuv420p",
+                                "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                                "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart",
+                                outputMp4.absolutePath
+                            )
+                        } else {
+                            val concatFile = File(tmpDir, "ig_slides.txt")
+                            val sb = StringBuilder()
+                            repeat(6) {
+                                pngSlides.forEach { slide ->
+                                    sb.append("file '${slide.absolutePath}'\n")
+                                    sb.append("duration 3\n")
+                                }
+                            }
+                            sb.append("file '${pngSlides.last().absolutePath}'\n")
+                            concatFile.writeText(sb.toString())
+                            listOf(
+                                ffmpegBin.absolutePath, "-y",
+                                "-f", "concat", "-safe", "0", "-i", concatFile.absolutePath,
+                                "-i", audioFile.absolutePath,
+                                "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                                "-vf", "scale=1080:-2:force_original_aspect_ratio=decrease,pad=1080:ceil(ih/2)*2:(ow-iw)/2:0:black",
+                                "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart",
+                                outputMp4.absolutePath
+                            )
+                        }
+                        val pb = ProcessBuilder(args).apply {
+                            environment()["LD_LIBRARY_PATH"] = context.applicationInfo.nativeLibraryDir
+                            redirectErrorStream(true)
+                        }
+                        val proc = pb.start()
+                        activeFfmpegProcess = proc
+                        proc.inputStream.bufferedReader().readText()
+                        val exitCode = proc.waitFor()
+                        activeFfmpegProcess = null
+                        checkCancelled()
+                        if (exitCode == 0 && outputMp4.exists() && outputMp4.length() > 0L) {
+                            return listOf(outputMp4 to "video/mp4")
+                        }
+                    }
+                }
+            }
+        }
+
+        return downloadedImages
     }
 
     private fun downloadXViaSyndication(
