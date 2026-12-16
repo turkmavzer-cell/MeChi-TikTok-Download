@@ -4,6 +4,9 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Rect
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -167,7 +170,9 @@ object TikTokDownloader {
                     } catch (ex: Exception) {
                         checkCancelled()
                         val msg = ex.message.orEmpty()
-                        val photoUrl = extractPhotoUrlFromError(msg) ?: url.takeIf { it.contains("/photo/") }
+                        val photoUrl = extractPhotoUrlFromError(msg)
+                            ?: url.takeIf { it.contains("/photo/") }
+                            ?: resolveRedirectIfShortTikTok(url)?.takeIf { it.contains("/photo/") }
                         if (photoUrl != null && (msg.contains("Unsupported URL", ignoreCase = true) || photoUrl.contains("/photo/"))) {
                             onProgress(15, "Photo Mode algılandı, görseller ve ses indiriliyor...")
                             listOf(downloadPhotoModeAsMp4(appContext, photoUrl, tmpDir, processId, onProgress))
@@ -248,6 +253,7 @@ object TikTokDownloader {
                         checkCancelled()
                         val msg = ex.message.orEmpty()
                         val photoUrl = extractPhotoUrlFromError(msg)
+                            ?: resolveRedirectIfShortTikTok(url)?.takeIf { it.contains("/photo/") }
                         if (photoUrl != null && msg.contains("Unsupported URL", ignoreCase = true)) {
                             tmpDir.listFiles()?.forEach { it.deleteRecursively() }
                             downloadAudioMp3(photoUrl.replace("/photo/", "/video/"), tmpDir, audioQuality, processId, allowPlaylist, onProgress)
@@ -302,6 +308,81 @@ object TikTokDownloader {
             msg.contains("there is no video", ignoreCase = true) ||
             msg.contains("unsupported url", ignoreCase = true) ||
             msg.contains("no media", ignoreCase = true)
+    }
+
+    private fun buildFfmpegLdLibraryPath(context: Context): String {
+        val paths = listOf(
+            File(context.noBackupFilesDir, "youtubedl-android/packages/ffmpeg/usr/lib").absolutePath,
+            File(context.noBackupFilesDir, "youtubedl-android/packages/python/usr/lib").absolutePath,
+            context.applicationInfo.nativeLibraryDir
+        )
+        return paths.joinToString(File.pathSeparator)
+    }
+
+    private fun resolveRedirectIfShortTikTok(url: String): String? {
+        val lower = url.lowercase()
+        if (!lower.contains("vt.tiktok.com") && !lower.contains("vm.tiktok.com")) return null
+        return runCatching {
+            var current = url
+            repeat(5) {
+                val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = 10000
+                    readTimeout = 10000
+                    setRequestProperty("User-Agent", USER_AGENT)
+                }
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (loc.isNullOrBlank()) return@runCatching current
+                current = URL(URL(current), loc).toString()
+                if (current.contains("/photo/") || current.contains("/video/")) return@runCatching current
+            }
+            current
+        }.getOrNull()
+    }
+
+    private fun saveNormalizedSlidePng(rawFile: File, targetPng: File, uniformCanvas: Boolean): Boolean {
+        val src = BitmapFactory.decodeFile(rawFile.absolutePath) ?: return false
+        try {
+            if (uniformCanvas) {
+                val outW = 1080
+                val outH = 1920
+                val canvasBmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(canvasBmp)
+                canvas.drawColor(Color.BLACK)
+                val scale = minOf(outW.toFloat() / src.width, outH.toFloat() / src.height)
+                val drawW = (src.width * scale).toInt().coerceAtLeast(2)
+                val drawH = (src.height * scale).toInt().coerceAtLeast(2)
+                val left = (outW - drawW) / 2
+                val top = (outH - drawH) / 2
+                canvas.drawBitmap(src, null, Rect(left, top, left + drawW, top + drawH), null)
+                FileOutputStream(targetPng).use { out ->
+                    canvasBmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                }
+                canvasBmp.recycle()
+            } else {
+                var w = src.width
+                var h = src.height
+                if (w > 1080) {
+                    h = (h * (1080f / w)).toInt()
+                    w = 1080
+                }
+                w = (w - (w % 2)).coerceAtLeast(2)
+                h = (h - (h % 2)).coerceAtLeast(2)
+                val scaled = if (w != src.width || h != src.height) {
+                    Bitmap.createScaledBitmap(src, w, h, true)
+                } else {
+                    src
+                }
+                FileOutputStream(targetPng).use { out ->
+                    scaled.compress(Bitmap.CompressFormat.PNG, 100, out)
+                }
+                if (scaled !== src) scaled.recycle()
+            }
+            return targetPng.exists() && targetPng.length() > 0L
+        } finally {
+            src.recycle()
+        }
     }
 
     private fun isXTwitterUrl(url: String): Boolean {
@@ -445,7 +526,7 @@ object TikTokDownloader {
                             )
                         }
                         val pb = ProcessBuilder(args).apply {
-                            environment()["LD_LIBRARY_PATH"] = context.applicationInfo.nativeLibraryDir
+                            environment()["LD_LIBRARY_PATH"] = buildFfmpegLdLibraryPath(context)
                             redirectErrorStream(true)
                         }
                         val proc = pb.start()
@@ -573,7 +654,7 @@ object TikTokDownloader {
             "-b:a", audioBitrate,
             mp3File.absolutePath
         ).apply {
-            environment()["LD_LIBRARY_PATH"] = context.applicationInfo.nativeLibraryDir
+            environment()["LD_LIBRARY_PATH"] = buildFfmpegLdLibraryPath(context)
             redirectErrorStream(true)
         }
         val proc = pb.start()
@@ -802,18 +883,16 @@ object TikTokDownloader {
         }
 
         val pngSlides = mutableListOf<File>()
+        val isMultiSlide = slidesUrlLists.size > 1
         slidesUrlLists.forEachIndexed { idx, urls ->
             checkCancelled()
             onProgress(50 + ((idx + 1) * 20 / slidesUrlLists.size), "Görsel indiriliyor (${idx + 1}/${slidesUrlLists.size})...")
             val rawImage = File(tmpDir, "slide_$idx.img")
             downloadFirstWorkingUrl(urls, rawImage)
             val pngImage = File(tmpDir, "slide_${String.format("%03d", idx)}.png")
-            val bitmap = BitmapFactory.decodeFile(rawImage.absolutePath)
-                ?: error("Görsel dosyası çözümlenemedi.")
-            FileOutputStream(pngImage).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            if (!saveNormalizedSlidePng(rawImage, pngImage, uniformCanvas = isMultiSlide)) {
+                error("Görsel dosyası çözümlenemedi.")
             }
-            bitmap.recycle()
             pngSlides.add(pngImage)
         }
 
@@ -876,7 +955,7 @@ object TikTokDownloader {
         }
 
         val pb = ProcessBuilder(args).apply {
-            environment()["LD_LIBRARY_PATH"] = context.applicationInfo.nativeLibraryDir
+            environment()["LD_LIBRARY_PATH"] = buildFfmpegLdLibraryPath(context)
             redirectErrorStream(true)
         }
 

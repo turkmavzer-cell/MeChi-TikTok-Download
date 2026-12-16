@@ -487,6 +487,7 @@ def _download_tiktok_photo_mode(
         raise RuntimeError("Photo Mode görsel bağlantısı bulunamadı.")
 
     png_slides: list[str] = []
+    is_multi = len(slides_urls) > 1
     for idx, url_list in enumerate(slides_urls):
         if cancel_event and cancel_event.is_set():
             raise DownloadCancelled("İndirme iptal edildi.")
@@ -500,7 +501,21 @@ def _download_tiktok_photo_mode(
                 continue
         png_img = os.path.join(tmp_dir, f"slide_{idx:03d}.png")
         with Image.open(raw_img) as im:
-            im.convert("RGB").save(png_img, "PNG")
+            im = im.convert("RGB")
+            if is_multi:
+                canvas = Image.new("RGB", (1080, 1920), (0, 0, 0))
+                im.thumbnail((1080, 1920), Image.Resampling.LANCZOS)
+                canvas.paste(im, ((1080 - im.width) // 2, (1920 - im.height) // 2))
+                canvas.save(png_img, "PNG")
+            else:
+                w, h = im.size
+                if w > 1080:
+                    h = int(h * (1080 / w))
+                    w = 1080
+                w -= w % 2
+                h -= h % 2
+                im = im.resize((max(2, w), max(2, h)), Image.Resampling.LANCZOS)
+                im.save(png_img, "PNG")
         png_slides.append(png_img)
 
     progress_cb(75, "Video birleştiriliyor...")
